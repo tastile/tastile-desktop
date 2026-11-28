@@ -46,8 +46,8 @@ public sealed class LivePermBackendTests
         var signIn = await auth.SignInAsync(Env("TASTILE_LIVE_EMAIL"), Env("TASTILE_LIVE_PASSWORD"));
         Assert.False(string.IsNullOrWhiteSpace(signIn.SetCookie), "sign-in must return a session cookie");
 
-        var sessionToken = ExtractCookieValue(signIn.SetCookie, "better-auth.session_token");
-        Assert.False(string.IsNullOrWhiteSpace(sessionToken), "sign-in cookie must carry the session token");
+        var sessionCookie = ExtractCookiePair(signIn.SetCookie, "better-auth.session_token");
+        Assert.False(string.IsNullOrWhiteSpace(sessionCookie), "sign-in cookie must carry the session token");
 
         // The bridge exchanges the Better Auth session for the Core API token
         // cookie (`tastile_api_token`) that the desktop stores in DPAPI.
@@ -55,7 +55,7 @@ public sealed class LivePermBackendTests
         using var bridgeRequest = new HttpRequestMessage(
             HttpMethod.Get,
             $"{webBase}/api/auth/bridge?next=/dashboard");
-        bridgeRequest.Headers.Add("Cookie", $"better-auth.session_token={sessionToken}");
+        bridgeRequest.Headers.Add("Cookie", sessionCookie);
         using var bridgeResponse = await http.SendAsync(bridgeRequest);
         var bridgeCookie = ExtractSetCookieValue(bridgeResponse, "tastile_api_token");
         Assert.False(string.IsNullOrWhiteSpace(bridgeCookie), "bridge must issue tastile_api_token");
@@ -67,7 +67,25 @@ public sealed class LivePermBackendTests
         Assert.NotNull(tiles);
     }
 
-    private static string ExtractCookieValue(string setCookie, string name)
+    // TLS deployments pin Better Auth cookies with the RFC 6265 `__Secure-`
+    // / `__Host-` name prefixes; match on the unprefixed name but keep the
+    // wire name intact for the Cookie header.
+    private static readonly string[] CookieNamePrefixes = ["__Secure-", "__Host-"];
+
+    private static string StripCookiePrefix(string name)
+    {
+        foreach (var prefix in CookieNamePrefixes)
+        {
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return name[prefix.Length..];
+            }
+        }
+
+        return name;
+    }
+
+    private static string ExtractCookiePair(string setCookie, string name)
     {
         foreach (var part in setCookie.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -78,13 +96,24 @@ public sealed class LivePermBackendTests
                 continue;
             }
 
-            if (string.Equals(pair[..idx], name, StringComparison.Ordinal))
+            if (string.Equals(StripCookiePrefix(pair[..idx]), name, StringComparison.Ordinal))
             {
-                return pair[(idx + 1)..];
+                return pair;
             }
         }
 
         return string.Empty;
+    }
+
+    private static string ExtractCookieValue(string setCookie, string name)
+    {
+        var pair = ExtractCookiePair(setCookie, name);
+        if (pair.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        return pair[(pair.IndexOf('=') + 1)..];
     }
 
     private static string ExtractSetCookieValue(HttpResponseMessage response, string name)
