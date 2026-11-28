@@ -279,7 +279,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         // Schedule: form-authored sections rebuilt, preserved fields kept.
         var schedule = wire.GetProperty("schedule");
         Assert.Equal(1, schedule.GetProperty("generation").GetProperty("kind").GetInt32());
-        Assert.Equal(1_800_000L, schedule.GetProperty("split_policy").GetProperty("kind").GetInt32());
+        Assert.Equal(1, schedule.GetProperty("split_policy").GetProperty("kind").GetInt32());
         Assert.Equal(600000L, schedule.GetProperty("split_policy").GetProperty("min_segment_ms").GetInt64());
         Assert.Equal(5, schedule.GetProperty("priority").GetInt32());
         Assert.Equal(30L * 60 * 1000, schedule.GetProperty("required_duration_ms").GetInt64());
