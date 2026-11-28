@@ -17,7 +17,6 @@ public static class CreateTileSourceMapper
 {
     private const long MillisPerMinute = 60_000L;
     private const long DayMs = 86_400_000L;
-    private const long WeekMs = 7 * DayMs;
     private const long DefaultDurationMs = 30 * 60_000L;
     private const long HorizonDays = 30;
 
@@ -76,7 +75,13 @@ public static class CreateTileSourceMapper
                 Window: window,
                 SplitPolicy: SplitPolicyKind0,
                 Priority: 0),
-            Horizon: horizon);
+            Horizon: horizon,
+            // core's `CreateSourceTilePayload.relations` is a sequence
+            // (`Vec<SourceRelationDefinitionPayload>` with `#[serde(default)]`).
+            // An explicit `null` is rejected by serde with
+            // "invalid type: null, expected a sequence", so the create
+            // payload always carries an array (core#292 wire contract).
+            Relations: EmptyArray);
         return true;
     }
 
@@ -206,9 +211,9 @@ public static class CreateTileSourceMapper
             ? CloneElement(flows)
             : EmptyArray;
         var relationsElement = definition.TryGetProperty("relations", out var relations) &&
-            relations.ValueKind != JsonValueKind.Null
+            relations.ValueKind == JsonValueKind.Array
                 ? CloneElement(relations)
-                : (JsonElement?)null;
+                : EmptyArray;
 
         // Schedule: generation/window/duration come from the form;
         // split_policy and priority are preserved from the read-back
@@ -273,8 +278,14 @@ public static class CreateTileSourceMapper
         {
             CreateTileRepeatMode.Daily => JsonSerializer.SerializeToElement(
                 RecurringNode(1, startsAt, DayMs, endsAt, common)),
+            // Weekly repeats are a *daily* cadence filtered by the weekday
+            // mask (core v1/02 §SourceGeneration: kind=1 advances by
+            // `interval_ms` from `starts_at` and applies `weekday_mask` as a
+            // local-date filter on top). A 7-day interval would pin every
+            // candidate to the anchor's weekday, so the mask could never
+            // match and the Source would materialize zero occurrences.
             CreateTileRepeatMode.Weekly => JsonSerializer.SerializeToElement(
-                RecurringNode(1, startsAt, WeekMs, endsAt, common)),
+                RecurringNode(1, startsAt, DayMs, endsAt, common)),
             CreateTileRepeatMode.Interval => IntervalGeneration(state, startsAt, common, endsAt),
             CreateTileRepeatMode.Monthly => MonthlyGeneration(state, startsAt, common, endsAt),
             _ => null,

@@ -45,5 +45,11 @@ public sealed record SourceTileCreatePayloadWire(
     [property: JsonPropertyName("flows")] JsonElement Flows,
     [property: JsonPropertyName("schedule")] SourceScheduleDefinitionWire Schedule,
     [property: JsonPropertyName("horizon")] SpanWire Horizon,
-    [property: JsonPropertyName("relations")] JsonElement? Relations = null,
+    // core's command payload models `relations` as a sequence
+    // (`Vec<SourceRelationDefinitionPayload>` with `#[serde(default)]`).
+    // An explicit `null` is rejected with "invalid type: null, expected a
+    // sequence", so a missing relation list is omitted instead of nulled.
+    [property: JsonPropertyName("relations")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    JsonElement? Relations = null,
     [property: JsonPropertyName("source_client_local_id")] string? SourceClientLocalId = null);

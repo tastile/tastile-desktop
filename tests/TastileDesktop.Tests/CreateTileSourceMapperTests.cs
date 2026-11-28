@@ -74,7 +74,10 @@ public sealed class CreateTileSourceMapperTests
         Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
 
         var generation = Serialize(payload!.Schedule).GetProperty("generation");
-        Assert.Equal(604_800_000L, generation.GetProperty("interval_ms").GetInt64());
+        // Weekly is a daily cadence plus a weekday filter (core v1/02):
+        // a 7-day interval would pin every candidate to the anchor's
+        // weekday and the mask could never match.
+        Assert.Equal(86_400_000L, generation.GetProperty("interval_ms").GetInt64());
         Assert.Equal(0b1000001, generation.GetProperty("weekday_mask").GetInt32());
     }
 
@@ -309,5 +312,75 @@ public sealed class CreateTileSourceMapperUpdateTests
 
         Assert.False(ok);
         Assert.Equal("CreateTile_RecurringUnsupported", errorKey);
+    }
+}
+
+/// <summary>
+/// The create payload must satisfy core's command contract: `relations` is
+/// a sequence, so the mapper has to emit an array. Sending `null` is
+/// rejected by core with HTTP 422 "invalid type: null, expected a
+/// sequence" (observed against the live permanent backend, root#155 B3).
+/// </summary>
+public sealed class CreateTileSourceMapperRelationsWireTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void CreatePayload_SendsRelationsAsArray()
+    {
+        var state = new CreateTileFormState
+        {
+            Title = "Standup",
+            ObjectiveMode = "recurring",
+            RepeatMode = CreateTileRepeatMode.Weekly,
+            RecurrenceWeekdays = new List<int> { 1, 3, 5 },
+            TimeOfDayStart = new TimeSpan(10, 0, 0),
+            TimeOfDayEnd = new TimeSpan(10, 30, 0),
+        };
+
+        var ok = CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out var errorKey);
+
+        Assert.True(ok, errorKey);
+        var json = JsonSerializer.SerializeToElement(payload);
+        Assert.Equal(JsonValueKind.Array, json.GetProperty("relations").ValueKind);
+        Assert.Empty(json.GetProperty("relations").EnumerateArray());
+    }
+
+    [Fact]
+    public void UpdatePayload_WithoutRelations_SendsEmptyArray()
+    {
+        var state = new CreateTileFormState
+        {
+            Title = "Standup",
+            ObjectiveMode = "recurring",
+            RepeatMode = CreateTileRepeatMode.Weekly,
+            RecurrenceWeekdays = new List<int> { 1 },
+            TimeOfDayStart = new TimeSpan(10, 0, 0),
+            TimeOfDayEnd = new TimeSpan(10, 30, 0),
+        };
+
+        // A read-back without a relations member must still produce an array.
+        var detail = JsonSerializer.Deserialize<JsonElement>(
+            """
+            {
+              "definition": {
+                "tile": {"title":"Standup","description":null,"color":null,"icon":null,"external_id":null},
+                "plan": {"role":0,"completion":{"root":{"All":[]},"time_requirements":[],"tasks":[]},
+                         "planning":{"placement_rules":[],"nesting_rules":[]},
+                         "metrics":[],"decisions":[],"references":[]},
+                "flows": []
+              },
+              "source": {"source_tile_id":"01a22331-94e4-7502-b648-82c038ac6044","revision":3}
+            }
+            """);
+
+        var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, detail, out var payload, out var expectedRevision, out var sourceTileId, out var errorKey);
+
+        Assert.True(ok, errorKey);
+        Assert.Equal(3, expectedRevision);
+        Assert.Equal("01a22331-94e4-7502-b648-82c038ac6044", sourceTileId);
+        var json = JsonSerializer.SerializeToElement(payload);
+        Assert.Equal(JsonValueKind.Array, json.GetProperty("relations").ValueKind);
     }
 }
