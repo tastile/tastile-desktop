@@ -263,6 +263,18 @@ public sealed class SyncCommandService
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Creates a source tile (`POST /v1/source-tiles`) — the canonical
+    /// path for recurring schedules that `POST /v1/tiles` rejects with
+    /// 410. `payload` is the serialized `CreateSourceTilePayload`; the
+    /// same outbox/idempotency rules as every other command apply.
+    /// </summary>
+    public Task<CommandSubmitResult> CreateSourceTileAsync(
+        object payload,
+        CancellationToken cancellationToken = default)
+        => SubmitSimpleAsync(
+            SyncCommandKind.SourceCreate, "POST", "/v1/source-tiles", payload, cancellationToken);
+
     /// <summary>Updates tile fields (`POST /v1/tiles/{id}/update`). Only non-null fields are sent.</summary>
     public async Task<CommandSubmitResult> UpdateTileAsync(
         string tileId,

@@ -426,6 +426,34 @@ public sealed class SyncCommandServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateSourceTile_PostsToSourceTilesRoute_WithEnvelope()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(CommandOkResponse("src-1")),
+        });
+        var service = ServiceFor(ClientFor(handler));
+        var payload = JsonDocument.Parse("""{"tile":{"title":"Recurring"}}""").RootElement.Clone();
+
+        var result = await service.CreateSourceTileAsync(payload);
+
+        Assert.True(result.Accepted);
+        var sent = Assert.Single(handler.Requests);
+        Assert.Equal("POST", sent.Method);
+        Assert.Equal("/v1/source-tiles", sent.Path);
+
+        using var doc = JsonDocument.Parse(sent.Body);
+        var root = doc.RootElement;
+        Assert.True(root.TryGetProperty("idempotency_key", out _));
+        Assert.True(root.TryGetProperty("observed_at", out _));
+        var wirePayload = root.GetProperty("payload");
+        Assert.Equal("Recurring", wirePayload.GetProperty("tile").GetProperty("title").GetString());
+
+        var record = Assert.Single(_outboxStore.GetByState(OutboxCommandState.Confirmed));
+        Assert.Equal(SyncCommandKind.SourceCreate, record.Kind);
+    }
+
+    [Fact]
     public void TryExtractAggregateId_ReadsCommandResponse()
     {
         Assert.Equal("abc", SyncCommandService.TryExtractAggregateId(

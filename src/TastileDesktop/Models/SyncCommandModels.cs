@@ -22,6 +22,7 @@ namespace TastileDesktop.Models;
 public static class SyncCommandKind
 {
     public const string TileCreate = "tile.create";
+    public const string SourceCreate = "source.create";
     public const string TileUpdate = "tile.update";
     public const string TileArchive = "tile.archive";
     public const string TileLifecycle = "tile.lifecycle";

@@ -1,0 +1,327 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using TastileDesktop.Models;
+
+namespace TastileDesktop.Services;
+
+/// <summary>
+/// Maps the create-tile form state onto the canonical
+/// `CreateSourceTilePayload` wire shape (`POST /v1/source-tiles`).
+/// Mirrors tastile-web `quick-create-schedule-wire.ts` and the
+/// tastile-cli minimal defaults: recurring intents that the legacy
+/// `/v1/tiles` path rejects (410) are expressed as SourceGeneration
+/// kinds 1 (interval/weekly) and 3 (monthly) instead of being dropped.
+/// Pure and OS-independent so the mapping is unit-testable.
+/// </summary>
+public static class CreateTileSourceMapper
+{
+    private const long MillisPerMinute = 60_000L;
+    private const long DayMs = 86_400_000L;
+    private const long WeekMs = 7 * DayMs;
+    private const long DefaultDurationMs = 30 * 60_000L;
+    private const long HorizonDays = 30;
+
+    private static readonly JsonElement EmptyArray = JsonDocument.Parse("[]").RootElement.Clone();
+    private static readonly JsonElement EmptyMetrics = EmptyArray;
+    private static readonly JsonElement SplitPolicyKind0 =
+        JsonDocument.Parse("""{"kind":0}""").RootElement.Clone();
+
+    /// <summary>
+    /// Builds the source-tile payload for a recurring create. Returns
+    /// false with <paramref name="errorKey"/> set when the authored
+    /// state cannot produce a valid generation (caller shows the
+    /// localized string).
+    /// </summary>
+    public static bool TryBuildPayload(
+        CreateTileFormState state,
+        DateTimeOffset now,
+        out SourceTileCreatePayloadWire? payload,
+        out string? errorKey)
+    {
+        payload = null;
+        errorKey = null;
+
+        if (!string.Equals(state.ObjectiveMode, "recurring", StringComparison.Ordinal))
+        {
+            errorKey = "CreateTile_RecurringUnsupported";
+            return false;
+        }
+
+        var durationMs = AuthoredDurationMs(state);
+        var startsAt = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
+            ? state.RecurrenceValidFromDate.Value
+            : now;
+        var endsAt = state.RecurringEndDate;
+
+        var generation = BuildGeneration(state, startsAt, endsAt);
+        if (generation is null)
+        {
+            errorKey = "CreateTile_RecurringUnsupported";
+            return false;
+        }
+
+        var horizonEnd = now.AddDays(HorizonDays);
+        if (endsAt.HasValue && endsAt.Value > horizonEnd)
+        {
+            horizonEnd = endsAt.Value;
+        }
+
+        payload = new SourceTileCreatePayloadWire(
+            Tile: new SourceTileDefinitionWire(
+                Title: state.Title.Trim(),
+                Description: string.IsNullOrWhiteSpace(state.Description) ? null : state.Description.Trim(),
+                Color: string.IsNullOrWhiteSpace(state.ColorHex) ? null : state.ColorHex,
+                Icon: null,
+                ExternalId: null),
+            Plan: new SourceTilePlanWire(
+                Role: 0,
+                Completion: JsonDocument.Parse(
+                    """{"root":{"All":[]},"time_requirements":[],"tasks":[]}""").RootElement.Clone(),
+                Planning: JsonDocument.Parse(
+                    """{"placement_rules":[],"nesting_rules":[]}""").RootElement.Clone(),
+                Metrics: EmptyMetrics,
+                Decisions: EmptyArray,
+                References: EmptyArray),
+            Flows: EmptyArray,
+            Schedule: new SourceScheduleDefinitionWire(
+                RequiredDurationMs: durationMs,
+                Generation: generation.Value,
+                Window: BuildWindow(state, durationMs),
+                SplitPolicy: SplitPolicyKind0,
+                Priority: 0),
+            Horizon: new SpanWire(
+                Start: FormatInstant(now),
+                End: FormatInstant(horizonEnd)));
+        return true;
+    }
+
+    private static long AuthoredDurationMs(CreateTileFormState state)
+    {
+        var minutes = ((state.WorkHours ?? 0) * 60) + (state.WorkMinutes ?? 0);
+        return minutes > 0 ? minutes * MillisPerMinute : DefaultDurationMs;
+    }
+
+    private static JsonElement? BuildGeneration(
+        CreateTileFormState state,
+        DateTimeOffset startsAt,
+        DateTimeOffset? endsAt)
+    {
+        var common = CommonFields(state, endsAt);
+        return state.RepeatMode switch
+        {
+            CreateTileRepeatMode.Daily => JsonSerializer.SerializeToElement(
+                RecurringNode(1, startsAt, DayMs, endsAt, common)),
+            CreateTileRepeatMode.Weekly => JsonSerializer.SerializeToElement(
+                RecurringNode(1, startsAt, WeekMs, endsAt, common)),
+            CreateTileRepeatMode.Interval => IntervalGeneration(state, startsAt, common, endsAt),
+            CreateTileRepeatMode.Monthly => MonthlyGeneration(state, startsAt, common, endsAt),
+            _ => null,
+        };
+    }
+
+    private static JsonObject RecurringNode(
+        int kind,
+        DateTimeOffset startsAt,
+        long intervalMs,
+        DateTimeOffset? endsAt,
+        JsonObject common)
+    {
+        var node = new JsonObject
+        {
+            ["kind"] = kind,
+            ["starts_at"] = FormatInstant(startsAt),
+            ["interval_ms"] = intervalMs,
+        };
+        if (endsAt.HasValue)
+        {
+            node["ends_at"] = FormatInstant(endsAt.Value);
+        }
+        foreach (var (key, value) in common)
+        {
+            node[key] = value?.DeepClone();
+        }
+        return node;
+    }
+
+    private static JsonElement? IntervalGeneration(
+        CreateTileFormState state,
+        DateTimeOffset startsAt,
+        JsonObject common,
+        DateTimeOffset? endsAt)
+    {
+        var value = state.IntervalValue;
+        var unit = state.IntervalUnit;
+        if (!value.HasValue || value.Value <= 0 || string.IsNullOrEmpty(unit))
+        {
+            return null;
+        }
+
+        var intervalMs = unit switch
+        {
+            "min" => (long)value.Value * MillisPerMinute,
+            "hour" => (long)value.Value * 60 * MillisPerMinute,
+            "day" => (long)value.Value * DayMs,
+            _ => 0L,
+        };
+        if (intervalMs <= 0)
+        {
+            return null;
+        }
+
+        return JsonSerializer.SerializeToElement(
+            RecurringNode(1, startsAt, intervalMs, endsAt, common));
+    }
+
+    private static JsonElement? MonthlyGeneration(
+        CreateTileFormState state,
+        DateTimeOffset startsAt,
+        JsonObject common,
+        DateTimeOffset? endsAt)
+    {
+        var rule = BuildMonthlyRule(state);
+        if (rule is null)
+        {
+            return null;
+        }
+
+        var node = new JsonObject
+        {
+            ["kind"] = 3,
+            ["starts_at"] = FormatInstant(startsAt),
+            ["monthly_rule"] = rule,
+        };
+        if (endsAt.HasValue)
+        {
+            node["ends_at"] = FormatInstant(endsAt.Value);
+        }
+        foreach (var (key, value) in common)
+        {
+            node[key] = value?.DeepClone();
+        }
+        return JsonSerializer.SerializeToElement(node);
+    }
+
+    /// <summary>
+    /// Shared optional generation fields (v1/02): weekday mask is only
+    /// authored for weekly repeats; date range mirrors the lifecycle
+    /// validity window when the detailed body enabled it.
+    /// </summary>
+    private static JsonObject CommonFields(CreateTileFormState state, DateTimeOffset? endsAt)
+    {
+        var node = new JsonObject
+        {
+            ["weekday_mask"] = state.RepeatMode == CreateTileRepeatMode.Weekly
+                ? WeekdayMask(state.RecurrenceWeekdays)
+                : null,
+            ["date_range_start"] = state.RecurrenceValidFromEnabled
+                ? DatePart(state.RecurrenceValidFromDate)
+                : null,
+            ["date_range_end"] = DatePart(endsAt),
+            // `excluded_dates` is a non-nullable array in the schema —
+            // emit an empty list rather than null.
+            ["excluded_dates"] = new JsonArray(),
+            ["offset_min"] = null,
+        };
+        return node;
+    }
+
+    /// <summary>
+    /// Desktop weekday chips are Sunday-first (0=Sun..6=Sat); core
+    /// v1/05 `weekday_mask` is bit0=Mon..bit6=Sun.
+    /// </summary>
+    private static int WeekdayMask(IList<int>? weekdays)
+    {
+        if (weekdays is null || weekdays.Count == 0)
+        {
+            return 0;
+        }
+        var mask = 0;
+        foreach (var day in weekdays)
+        {
+            if (day < 0 || day > 6)
+            {
+                continue;
+            }
+            var bit = day == 0 ? 6 : day - 1;
+            mask |= 1 << bit;
+        }
+        return mask & 0x7F;
+    }
+
+    /// <summary>
+    /// `MonthlyRuleSchema`: kind 0 = by_day (day_of_month 1-31),
+    /// kind 1 = by_weekday (week_of_month 1-5, ISO weekday 1-7).
+    /// Desktop stores the weekday Sunday-first like the chips.
+    /// </summary>
+    private static JsonObject? BuildMonthlyRule(CreateTileFormState state)
+    {
+        if (state.MonthlyKind == CreateTileMonthlyKind.ByWeekday)
+        {
+            var week = state.MonthlyWeekOfMonth ?? 1;
+            var weekdayIndex = state.MonthlyWeekday ?? 0;
+            if (week < 1 || week > 5 || weekdayIndex < 0 || weekdayIndex > 6)
+            {
+                return null;
+            }
+            return new JsonObject
+            {
+                ["kind"] = 1,
+                ["week_of_month"] = week,
+                ["weekday"] = weekdayIndex == 0 ? 7 : weekdayIndex,
+            };
+        }
+
+        var day = state.MonthlyDayOfMonth ?? DateTimeOffset.Now.Day;
+        day = Math.Clamp(day, 1, 31);
+        return new JsonObject
+        {
+            ["kind"] = 0,
+            ["day_of_month"] = day,
+        };
+    }
+
+    /// <summary>
+    /// `SourceWindow` offsets in milliseconds. Mirrors web
+    /// `sourceWindow()`: a daily/window-with-duration time range becomes
+    /// minute-of-day offsets; a single authored time-of-day anchors a
+    /// duration-wide window at that time; otherwise the window is the
+    /// authored duration itself. Duration-only recurring repeats keep
+    /// the tight duration window (the 24h place-now window is a
+    /// one-time-only path in web).
+    /// </summary>
+    private static JsonElement BuildWindow(CreateTileFormState state, long durationMs)
+    {
+        if (state.TimeModel == CreateTileTimeModel.DurationOnly)
+        {
+            return Window(0, DayMs);
+        }
+
+        var start = state.TimeOfDayStart;
+        var end = state.TimeOfDayEnd;
+        if (start.HasValue && end.HasValue && end.Value > start.Value)
+        {
+            return Window(
+                (long)start.Value.TotalMinutes * MillisPerMinute,
+                (long)end.Value.TotalMinutes * MillisPerMinute);
+        }
+        if (start.HasValue)
+        {
+            var startMs = (long)start.Value.TotalMinutes * MillisPerMinute;
+            return Window(startMs, startMs + durationMs);
+        }
+        return Window(0, durationMs);
+    }
+
+    private static JsonElement Window(long startOffsetMs, long endOffsetMs)
+        => JsonSerializer.SerializeToElement(new
+        {
+            start_offset_ms = startOffsetMs,
+            end_offset_ms = endOffsetMs,
+        });
+
+    private static string? DatePart(DateTimeOffset? value)
+        => value?.ToString("yyyy-MM-dd");
+
+    private static string FormatInstant(DateTimeOffset instant)
+        => instant.ToUniversalTime().ToString("O");
+}

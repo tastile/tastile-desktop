@@ -136,6 +136,10 @@ public sealed partial class RecurringBody : UserControl, ICreateTileBody
         ProjectRow.SelectedColor = state.ColorHex;
         MemoSection.Memo = state.Memo ?? string.Empty;
 
+        _timeOfDay.TimeValue = state.TimeOfDayStart;
+        _dailyStart.TimeValue = state.TimeOfDayStart;
+        _dailyEnd.TimeValue = state.TimeOfDayEnd;
+
         OnRepeatChanged(this, null!);
     }
 
@@ -202,6 +206,20 @@ public sealed partial class RecurringBody : UserControl, ICreateTileBody
         state.WorkHours = total / 60;
         state.WorkMinutes = total % 60;
         state.DurationManuallyEdited = true;
+
+        // Time-of-day rows feed the SourceScheduleDefinition window:
+        // daily repeats author a start/end window, other modes a single
+        // anchor time. Without this the picked times were dropped.
+        if (mode == CreateTileRepeatMode.Daily)
+        {
+            state.TimeOfDayStart = _dailyStart.TimeValue;
+            state.TimeOfDayEnd = _dailyEnd.TimeValue;
+        }
+        else
+        {
+            state.TimeOfDayStart = _timeOfDay.TimeValue;
+            state.TimeOfDayEnd = null;
+        }
 
         state.Project = ProjectRow.Project;
         state.Tags = ProjectRow.Tags is null ? new List<string>() : new List<string>(ProjectRow.Tags);
