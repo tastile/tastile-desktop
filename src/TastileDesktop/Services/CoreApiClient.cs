@@ -195,6 +195,32 @@ public class CoreApiClient
         return new ApiResult<T>(data, response.StatusCode, true);
     }
 
+    /// <summary>
+    /// Fetches `GET /v1/source-tiles/{id}` as raw JSON for the §17
+    /// `definition` read-back merge used by source-tile editing
+    /// (NF04-D04). Returns null on transport failure or non-2xx.
+    /// </summary>
+    public async Task<JsonElement?> GetSourceTileDetailAsync(string sourceTileId, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/v1/source-tiles/{sourceTileId}");
+        using var response = await SendWithAuthAsync(_httpClient, request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            Log($"[GetSourceTileDetailAsync] /v1/source-tiles/{sourceTileId} => {(int)response.StatusCode} {response.StatusCode} body={body}");
+            return null;
+        }
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            return JsonDocument.Parse(text).RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private async Task<T?> GetJsonAsync<T>(string path, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);

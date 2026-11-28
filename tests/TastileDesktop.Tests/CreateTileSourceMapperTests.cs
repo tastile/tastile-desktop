@@ -210,3 +210,104 @@ public sealed class CreateTileSourceMapperTests
         Assert.Equal("2026-12-01", generation.GetProperty("date_range_start").GetString());
     }
 }
+
+public sealed class CreateTileSourceMapperUpdateTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
+
+    private const string DetailJson = """
+    {
+      "source": {
+        "source_tile_id": "src-1",
+        "revision": 7,
+        "schedule": {
+          "required_duration_ms": 900000,
+          "generation": {"kind": 1, "starts_at": "2026-11-01T00:00:00Z", "interval_ms": 86400000},
+          "window": {"start_offset_ms": 0, "end_offset_ms": 900000},
+          "split_policy": {"kind": 1, "min_segment_ms": 600000},
+          "priority": 5
+        }
+      },
+      "definition": {
+        "tile": {"title": "Old title", "description": "old desc", "color": "#111111", "icon": "star", "external_id": "ext-1"},
+        "plan": {"role": 2, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []}, "planning": {"placement_rules": [], "nesting_rules": []}, "metrics": [{"id": "m1"}], "decisions": [], "references": []},
+        "flows": [{"flow": "keep-me"}],
+        "relations": [{"rel": "keep-me-too"}],
+        "source_client_local_id": "local-9"
+      }
+    }
+    """;
+
+    private static JsonElement Detail() => JsonDocument.Parse(DetailJson).RootElement.Clone();
+
+    private static CreateTileFormState State() => new()
+    {
+        Title = "New title",
+        Description = "new desc",
+        ObjectiveMode = "recurring",
+        RepeatMode = CreateTileRepeatMode.Daily,
+        WorkMinutes = 30,
+        ColorHex = "#5e6ad2",
+    };
+
+    [Fact]
+    public void Update_PreservesUnauthoredFields_FromReadback()
+    {
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            State(), Now, Detail(), out var payload, out var revision, out var sourceId, out _));
+
+        Assert.Equal(7, revision);
+        Assert.Equal("src-1", sourceId);
+
+        var wire = JsonSerializer.SerializeToElement(payload!);
+        var tile = wire.GetProperty("tile");
+        Assert.Equal("New title", tile.GetProperty("title").GetString());
+        Assert.Equal("new desc", tile.GetProperty("description").GetString());
+        Assert.Equal("#5e6ad2", tile.GetProperty("color").GetString());
+        // Untouched tile fields survive the full replacement.
+        Assert.Equal("star", tile.GetProperty("icon").GetString());
+        Assert.Equal("ext-1", tile.GetProperty("external_id").GetString());
+
+        // Plan internals the form does not author are preserved verbatim.
+        var plan = wire.GetProperty("plan");
+        Assert.Equal(2, plan.GetProperty("role").GetInt32());
+        Assert.Single(plan.GetProperty("metrics").EnumerateArray());
+        Assert.Single(wire.GetProperty("flows").EnumerateArray());
+        Assert.Single(wire.GetProperty("relations").EnumerateArray());
+        Assert.Equal("local-9", wire.GetProperty("source_client_local_id").GetString());
+
+        // Schedule: form-authored sections rebuilt, preserved fields kept.
+        var schedule = wire.GetProperty("schedule");
+        Assert.Equal(1, schedule.GetProperty("generation").GetProperty("kind").GetInt32());
+        Assert.Equal(1_800_000L, schedule.GetProperty("split_policy").GetProperty("kind").GetInt32());
+        Assert.Equal(600000L, schedule.GetProperty("split_policy").GetProperty("min_segment_ms").GetInt64());
+        Assert.Equal(5, schedule.GetProperty("priority").GetInt32());
+        Assert.Equal(30L * 60 * 1000, schedule.GetProperty("required_duration_ms").GetInt64());
+    }
+
+    [Fact]
+    public void Update_MissingDefinition_IsRejected()
+    {
+        var detail = JsonDocument.Parse("""{"source":{"revision":1,"source_tile_id":"s"}}""").RootElement.Clone();
+
+        var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
+            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Null(payload);
+        Assert.Equal("CreateTile_SourceReadbackMissing", errorKey);
+    }
+
+    [Fact]
+    public void Update_NonRecurringObjective_IsRejected()
+    {
+        var state = State();
+        state.ObjectiveMode = "finish_once";
+
+        var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, Detail(), out _, out _, out _, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Equal("CreateTile_RecurringUnsupported", errorKey);
+    }
+}

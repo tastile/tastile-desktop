@@ -47,23 +47,10 @@ public static class CreateTileSourceMapper
             return false;
         }
 
-        var durationMs = AuthoredDurationMs(state);
-        var startsAt = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
-            ? state.RecurrenceValidFromDate.Value
-            : now;
-        var endsAt = state.RecurringEndDate;
-
-        var generation = BuildGeneration(state, startsAt, endsAt);
-        if (generation is null)
+        if (!TryBuildScheduleCore(state, now,
+                out var durationMs, out var generation, out var window, out var horizon, out errorKey))
         {
-            errorKey = "CreateTile_RecurringUnsupported";
             return false;
-        }
-
-        var horizonEnd = now.AddDays(HorizonDays);
-        if (endsAt.HasValue && endsAt.Value > horizonEnd)
-        {
-            horizonEnd = endsAt.Value;
         }
 
         payload = new SourceTileCreatePayloadWire(
@@ -85,15 +72,190 @@ public static class CreateTileSourceMapper
             Flows: EmptyArray,
             Schedule: new SourceScheduleDefinitionWire(
                 RequiredDurationMs: durationMs,
-                Generation: generation.Value,
-                Window: BuildWindow(state, durationMs),
+                Generation: generation,
+                Window: window,
                 SplitPolicy: SplitPolicyKind0,
                 Priority: 0),
-            Horizon: new SpanWire(
-                Start: FormatInstant(now),
-                End: FormatInstant(horizonEnd)));
+            Horizon: horizon);
         return true;
     }
+
+    /// <summary>
+    /// Builds the schedule sections shared by create and update:
+    /// required duration, generation, window offsets, and the
+    /// materialization horizon. Returns false when the authored state
+    /// cannot produce a valid generation.
+    /// </summary>
+    private static bool TryBuildScheduleCore(
+        CreateTileFormState state,
+        DateTimeOffset now,
+        out long durationMs,
+        out JsonElement generation,
+        out JsonElement window,
+        out SpanWire horizon,
+        out string? errorKey)
+    {
+        durationMs = 0;
+        generation = default;
+        window = default;
+        horizon = null!;
+        errorKey = null;
+
+        durationMs = AuthoredDurationMs(state);
+        var startsAt = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
+            ? state.RecurrenceValidFromDate.Value
+            : now;
+        var endsAt = state.RecurringEndDate;
+
+        var built = BuildGeneration(state, startsAt, endsAt);
+        if (built is null)
+        {
+            errorKey = "CreateTile_RecurringUnsupported";
+            return false;
+        }
+        generation = built.Value;
+        window = BuildWindow(state, durationMs);
+
+        var horizonEnd = now.AddDays(HorizonDays);
+        if (endsAt.HasValue && endsAt.Value > horizonEnd)
+        {
+            horizonEnd = endsAt.Value;
+        }
+        horizon = new SpanWire(
+            Start: FormatInstant(now),
+            End: FormatInstant(horizonEnd));
+        return true;
+    }
+
+    /// <summary>
+    /// Builds the full-replacement `PUT /v1/source-tiles/{id}` payload
+    /// for a recurring edit (v1/14 §17). `PUT` replaces the whole
+    /// definition, so everything the form does not author — plan
+    /// internals, flows, relations, `split_policy`, `priority`, tile
+    /// icon/external_id — is preserved verbatim from the detail
+    /// read-back. Returns the expected revision and source tile id the
+    /// caller must send with the command envelope.
+    /// </summary>
+    public static bool TryBuildUpdatePayload(
+        CreateTileFormState state,
+        DateTimeOffset now,
+        JsonElement detail,
+        out SourceTileCreatePayloadWire? payload,
+        out long expectedRevision,
+        out string? sourceTileId,
+        out string? errorKey)
+    {
+        payload = null;
+        expectedRevision = 0;
+        sourceTileId = null;
+        errorKey = null;
+
+        if (!string.Equals(state.ObjectiveMode, "recurring", StringComparison.Ordinal))
+        {
+            errorKey = "CreateTile_RecurringUnsupported";
+            return false;
+        }
+        if (!detail.TryGetProperty("definition", out var definition) ||
+            definition.ValueKind != JsonValueKind.Object ||
+            !definition.TryGetProperty("tile", out _) ||
+            !definition.TryGetProperty("plan", out _) ||
+            !detail.TryGetProperty("source", out var source) ||
+            source.ValueKind != JsonValueKind.Object)
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        if (!source.TryGetProperty("revision", out var revElement) ||
+            !revElement.TryGetInt64(out expectedRevision))
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        sourceTileId = source.TryGetProperty("source_tile_id", out var idElement) &&
+            idElement.ValueKind == JsonValueKind.String
+                ? idElement.GetString()
+                : null;
+        if (string.IsNullOrEmpty(sourceTileId))
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+
+        if (!TryBuildScheduleCore(state, now,
+                out var durationMs, out var generation, out var window, out var horizon, out errorKey))
+        {
+            return false;
+        }
+
+        // Tile: patch only the fields the form authors; icon/external_id
+        // and any unknown keys survive from the read-back.
+        var tileNode = JsonNode.Parse(definition.GetProperty("tile").GetRawText()) as JsonObject;
+        if (tileNode is null)
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        tileNode["title"] = state.Title.Trim();
+        tileNode["description"] = string.IsNullOrWhiteSpace(state.Description)
+            ? null
+            : state.Description.Trim();
+        tileNode["color"] = string.IsNullOrWhiteSpace(state.ColorHex) ? null : state.ColorHex;
+
+        var planElement = CloneElement(definition.GetProperty("plan"));
+        var flowsElement = definition.TryGetProperty("flows", out var flows)
+            ? CloneElement(flows)
+            : EmptyArray;
+        var relationsElement = definition.TryGetProperty("relations", out var relations) &&
+            relations.ValueKind != JsonValueKind.Null
+                ? CloneElement(relations)
+                : (JsonElement?)null;
+
+        // Schedule: generation/window/duration come from the form;
+        // split_policy and priority are preserved from the read-back
+        // because the form does not author them.
+        JsonElement splitPolicy = SplitPolicyKind0;
+        var priority = 0;
+        if (source.TryGetProperty("schedule", out var readSchedule) &&
+            readSchedule.ValueKind == JsonValueKind.Object)
+        {
+            if (readSchedule.TryGetProperty("split_policy", out var sp) &&
+                sp.ValueKind == JsonValueKind.Object)
+            {
+                splitPolicy = CloneElement(sp);
+            }
+            if (readSchedule.TryGetProperty("priority", out var pr) &&
+                pr.TryGetInt32(out var prValue))
+            {
+                priority = prValue;
+            }
+        }
+
+        var scheduleNode = new JsonObject
+        {
+            ["required_duration_ms"] = durationMs,
+            ["generation"] = JsonNode.Parse(generation.GetRawText()),
+            ["window"] = JsonNode.Parse(window.GetRawText()),
+            ["split_policy"] = JsonNode.Parse(splitPolicy.GetRawText()),
+            ["priority"] = priority,
+        };
+
+        payload = new SourceTileCreatePayloadWire(
+            Tile: JsonSerializer.Deserialize<SourceTileDefinitionWire>(tileNode.ToJsonString())!,
+            Plan: JsonSerializer.Deserialize<SourceTilePlanWire>(planElement.GetRawText())!,
+            Flows: flowsElement,
+            Schedule: JsonSerializer.Deserialize<SourceScheduleDefinitionWire>(
+                scheduleNode.ToJsonString())!,
+            Horizon: horizon,
+            Relations: relationsElement,
+            SourceClientLocalId: definition.TryGetProperty("source_client_local_id", out var localId) &&
+                localId.ValueKind == JsonValueKind.String
+                    ? localId.GetString()
+                    : null);
+        return true;
+    }
+
+    private static JsonElement CloneElement(JsonElement element)
+        => JsonDocument.Parse(element.GetRawText()).RootElement.Clone();
 
     private static long AuthoredDurationMs(CreateTileFormState state)
     {
