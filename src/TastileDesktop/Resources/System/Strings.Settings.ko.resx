@@ -96,7 +96,7 @@
   <data name="Settings_PositionBottom" xml:space="preserve"><value>하단</value></data>
   <data name="Settings_PositionTop" xml:space="preserve"><value>상단</value></data>
   <data name="Settings_Profile" xml:space="preserve"><value>프로필</value></data>
-  <data name="Settings_ProfileAwsRemote" xml:space="preserve"><value>AWS 원격 (beta.tastile.app)</value></data>
+  <data name="Settings_ProfileCloud" xml:space="preserve"><value>Tastile Cloud</value></data>
   <data name="Settings_PromptEdgeOverlay" xml:space="preserve"><value>프롬프트 가장자리 오버레이</value></data>
   <data name="Settings_PromptEdgeOverlayHelp" xml:space="preserve"><value>새 프롬프트가 나타날 때 각 디스플레이 가장자리에 얇은 강조 색상 테두리를 표시합니다.</value></data>
   <data name="Settings_PromptToastDisplay" xml:space="preserve"><value>프롬프트 토스트 표시 위치</value></data>

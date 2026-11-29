@@ -11,7 +11,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 - Release workflows fetch scoped publishing secrets through GitHub OIDC. Platform copies exist only as deployment/runtime replicas synchronized from Infisical.
 
 Windows native client for Tastile execution control system. Connects to the
-AWS-hosted `tastile-core` API with native BetterAuth email/password sign-in;
+`tastile-core` API with native BetterAuth email/password sign-in;
 no local daemon process.
 
 ## Tech Stack
@@ -24,7 +24,7 @@ no local daemon process.
 ## Architecture
 
 ```
-TastileDesktop/                                AWS remote API
+TastileDesktop/                                tastile-core API
 ├── App.xaml.cs                               ──HTTPS + Bearer token─▶  api.<env>.tastile.app  ─▶  tastile-core
 ├── Services/                                                                       (no local daemon)
 │   ├── CoreApiClient.cs            # Bearer + 401-refresh-retry HTTPS client
@@ -41,7 +41,7 @@ TastileDesktop/                                AWS remote API
 │   ├── SettingsService.cs          # JSON settings persistence (%APPDATA%/Tastile)
 │   └── TrayIconService.cs          # System tray icon + context menu
 ├── Models/
-│   ├── ApiModels.cs                # AWS API DTOs
+│   ├── ApiModels.cs                # Core API DTOs
 │   └── AuthSession.cs              # session_token / api_token / user_id / email / expires_at
 ├── ViewModels/
 │   ├── MainViewModel.cs            # Main window state + commands
@@ -159,7 +159,7 @@ before the desktop build and the `TimelineWindow` connector wiring check.
 | `%TEMP%\tastile-update-*.exe` | Downloaded installer (release upgrades) |
 
 No SQLite database, no event log, no tile cache. The desktop is a thin
-presentation layer over the AWS API.
+presentation layer over the tastile-core API.
 
 ## Settings
 Stored in `%APPDATA%/Tastile/settings.json`:

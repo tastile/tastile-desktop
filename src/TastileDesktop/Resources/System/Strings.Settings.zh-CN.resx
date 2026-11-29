@@ -96,7 +96,7 @@
   <data name="Settings_PositionBottom" xml:space="preserve"><value>底部</value></data>
   <data name="Settings_PositionTop" xml:space="preserve"><value>顶部</value></data>
   <data name="Settings_Profile" xml:space="preserve"><value>档案</value></data>
-  <data name="Settings_ProfileAwsRemote" xml:space="preserve"><value>AWS 远程（beta.tastile.app）</value></data>
+  <data name="Settings_ProfileCloud" xml:space="preserve"><value>Tastile Cloud</value></data>
   <data name="Settings_PromptEdgeOverlay" xml:space="preserve"><value>提示边缘覆盖</value></data>
   <data name="Settings_PromptEdgeOverlayHelp" xml:space="preserve"><value>新提示出现时，在每个显示器边缘显示细的强调色边框。</value></data>
   <data name="Settings_PromptToastDisplay" xml:space="preserve"><value>提示 Toast 显示位置</value></data>

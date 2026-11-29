@@ -20,7 +20,6 @@ Write-Host "    manifest_keys = channels/stable/desktop.json, updates/desktop/ma
 Write-Host ""
 Write-Host "GitHub Releases is the canonical distribution channel (ADR-0025 / desktop#65)."
 Write-Host "The release workflow obtains publishing values from Infisical using GitHub OIDC."
-Write-Host "Run migrate-production-secrets.yml once before the first release to transfer and verify existing values."
 
 gh workflow run release.yml --repo tastile/tastile-desktop --ref $Ref --field version=$Version
 if ($LASTEXITCODE -ne 0) {

@@ -96,7 +96,7 @@
   <data name="Settings_PositionBottom" xml:space="preserve"><value>Inferior</value></data>
   <data name="Settings_PositionTop" xml:space="preserve"><value>Superior</value></data>
   <data name="Settings_Profile" xml:space="preserve"><value>Perfil</value></data>
-  <data name="Settings_ProfileAwsRemote" xml:space="preserve"><value>AWS remoto (beta.tastile.app)</value></data>
+  <data name="Settings_ProfileCloud" xml:space="preserve"><value>Tastile Cloud</value></data>
   <data name="Settings_PromptEdgeOverlay" xml:space="preserve"><value>Overlay de borde del aviso</value></data>
   <data name="Settings_PromptEdgeOverlayHelp" xml:space="preserve"><value>Muestra un borde fino de acento alrededor de cada monitor cuando aparece un nuevo aviso.</value></data>
   <data name="Settings_PromptToastDisplay" xml:space="preserve"><value>Pantalla del aviso</value></data>
