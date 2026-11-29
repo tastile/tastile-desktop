@@ -364,13 +364,27 @@ public sealed partial class CreateTileWindow : Window
         if (!TryBuildRequest(out var request)) return;
         var isEdit = !string.IsNullOrEmpty(_editTileId);
 
+        var isRecurring = string.Equals(
+            request.Objective?.ObjectiveMode, "recurring", StringComparison.OrdinalIgnoreCase);
+
         // NF04-D04: recurring creation goes through /v1/source-tiles on
-        // the core side (kind=0 is rejected with 410 on POST /v1/tiles),
-        // so the desktop slice only supports one-shot placement tiles.
-        if (string.Equals(request.Objective?.ObjectiveMode, "recurring", StringComparison.OrdinalIgnoreCase))
+        // the core side (kind=0 is rejected with 410 on POST /v1/tiles).
+        // Editing a recurring source is a separate slice — source tiles
+        // are not addressable through UpdateTileAsync.
+        if (isRecurring && isEdit)
         {
             ShowError(Strings.Get("CreateTile_RecurringUnsupported"));
             return;
+        }
+        SourceTileCreatePayloadWire? sourcePayload = null;
+        if (isRecurring)
+        {
+            if (!CreateTileSourceMapper.TryBuildPayload(
+                    _state, DateTimeOffset.Now, out sourcePayload, out var errorKey))
+            {
+                ShowError(Strings.Get(errorKey ?? "CreateTile_RecurringUnsupported"));
+                return;
+            }
         }
 
         if (!isEdit && !await EnsureTileQuotaAvailableAsync()) return;
@@ -381,7 +395,11 @@ public sealed partial class CreateTileWindow : Window
             // Execute window's pending-operations list.
             var commands = Services.OfflineCommandRuntime.Shared.Commands;
             Services.CommandSubmitResult result;
-            if (isEdit)
+            if (isRecurring)
+            {
+                result = await commands.CreateSourceTileAsync(sourcePayload!);
+            }
+            else if (isEdit)
             {
                 // UpdateTilePayload only carries tile fields; the legacy
                 // temporal/objective sections have no v1 counterpart yet

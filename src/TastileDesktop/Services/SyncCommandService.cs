@@ -263,6 +263,44 @@ public sealed class SyncCommandService
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Creates a source tile (`POST /v1/source-tiles`) — the canonical
+    /// path for recurring schedules that `POST /v1/tiles` rejects with
+    /// 410. `payload` is the serialized `CreateSourceTilePayload`; the
+    /// same outbox/idempotency rules as every other command apply.
+    /// </summary>
+    public Task<CommandSubmitResult> CreateSourceTileAsync(
+        object payload,
+        CancellationToken cancellationToken = default)
+        => SubmitSimpleAsync(
+            SyncCommandKind.SourceCreate, "POST", "/v1/source-tiles", payload, cancellationToken);
+
+    /// <summary>
+    /// Updates a source tile (`PUT /v1/source-tiles/{id}`) — full
+    /// replacement on the wire, so callers must merge the §17
+    /// `definition` read-back before calling (see
+    /// `CreateTileSourceMapper.TryBuildUpdatePayload`). `expectedRevision`
+    /// is mandatory server-side; a stale value returns 409.
+    /// </summary>
+    public Task<CommandSubmitResult> UpdateSourceTileAsync(
+        string sourceTileId,
+        long expectedRevision,
+        object payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceTileId))
+        {
+            return Task.FromResult(CommandSubmitResult.Rejected("source tile id is required"));
+        }
+        return SubmitSimpleAsync(
+            SyncCommandKind.SourceUpdate,
+            "PUT",
+            $"/v1/source-tiles/{sourceTileId}",
+            payload,
+            cancellationToken,
+            expectedRevision);
+    }
+
     /// <summary>Updates tile fields (`POST /v1/tiles/{id}/update`). Only non-null fields are sent.</summary>
     public async Task<CommandSubmitResult> UpdateTileAsync(
         string tileId,
@@ -352,10 +390,11 @@ public sealed class SyncCommandService
         string method,
         string path,
         object? payload,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? expectedRevision = null)
     {
         var observedAt = FormatInstant(_clock());
-        var seq = EnqueueCore(kind, method, path, payload, observedAt);
+        var seq = EnqueueCore(kind, method, path, payload, observedAt, expectedRevision: expectedRevision);
         if (seq is null)
         {
             return CommandSubmitResult.Rejected("command already queued (idempotency dedup)");
