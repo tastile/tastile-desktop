@@ -221,6 +221,31 @@ public class CoreApiClient
         }
     }
 
+    /// <summary>
+    /// Read-only reflow dry-run (`POST /v1/source-tiles/{id}/reflow/preview`,
+    /// v1/14 §17, desktop#80). The endpoint runs the apply code path inside
+    /// a rolled-back transaction, so it is a direct API call — never an
+    /// outbox command. Returns the transport result; callers parse
+    /// `aggregate_meta` via `SourceReflowResultParser`.
+    /// </summary>
+    public async Task<CommandTransportResult> PreviewSourceTileReflowAsync(
+        string sourceTileId,
+        long expectedRevision,
+        object payload,
+        CancellationToken cancellationToken = default)
+    {
+        var envelope = SyncCommandEnvelope.Create(
+            payload,
+            Guid.NewGuid().ToString(),
+            DateTimeOffset.UtcNow.ToString("O"),
+            expectedRevision);
+        return await SendCommandAsync(
+            "POST",
+            $"/v1/source-tiles/{sourceTileId}/reflow/preview",
+            envelope.ToEnvelopeJson(),
+            cancellationToken);
+    }
+
     private async Task<T?> GetJsonAsync<T>(string path, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);

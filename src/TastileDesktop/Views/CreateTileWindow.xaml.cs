@@ -36,6 +36,7 @@ public sealed partial class CreateTileWindow : Window
     private readonly string? _editSourceTileId;
     private JsonElement? _editSourceDetail;
     private CreateTileDraft? _editBaseline;
+    private long _editSourceRevision;
     private CreateTileCatalog _catalog = new([], [], []);
     private readonly CreateTileFormState _state = new();
     private CreateTileWorkflowKind _workflowKind = CreateTileWorkflowKind.Task;
@@ -234,7 +235,13 @@ public sealed partial class CreateTileWindow : Window
             // post-normalization draft so untouched inputs compare equal.
             _activeBody?.WriteState(_state);
             _editBaseline = _state.ToDraft();
+            _editSourceRevision = detail.Value.TryGetProperty("source", out var src) &&
+                src.TryGetProperty("revision", out var rev) && rev.TryGetInt64(out var revision)
+                    ? revision
+                    : 0;
             DeleteButton.Visibility = Visibility.Visible;
+            ReflowButton.Content = Strings.Get("ReflowSource_Open");
+            ReflowButton.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
@@ -539,6 +546,29 @@ public sealed partial class CreateTileWindow : Window
                 : string.Format(Strings.Get("CreateTile_UpdateFailedWithMessage"), ex.Message);
             ShowError(prefix);
         }
+    }
+
+    /// <summary>
+    /// Opens the reflow dialog for the source being edited (desktop#80).
+    /// The dialog previews via the read-only endpoint and applies through
+    /// the outbox with the revision observed at hydration time — a stale
+    /// revision surfaces as a 409 conflict inside the dialog.
+    /// </summary>
+    private void OnReflowClick(object sender, RoutedEventArgs e)
+    {
+        if (_editSourceTileId is null || _editSourceDetail is null)
+        {
+            return;
+        }
+        var reflowWindow = new ReflowSourceWindow(
+            _editSourceTileId, _editSourceRevision, _state.Title);
+        reflowWindow.Closed += (_, _) =>
+        {
+            var runtime = Services.OfflineCommandRuntime.Shared;
+            runtime.EnsureSyncStream();
+            _ = runtime.Commands.FlushAsync();
+        };
+        reflowWindow.Activate();
     }
 
     private async void OnDeleteClick(object sender, RoutedEventArgs e)
