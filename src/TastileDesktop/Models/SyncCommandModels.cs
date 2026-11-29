@@ -24,6 +24,7 @@ public static class SyncCommandKind
     public const string TileCreate = "tile.create";
     public const string SourceCreate = "source.create";
     public const string SourceUpdate = "source.update";
+    public const string SourceCancel = "source.cancel";
     public const string TileUpdate = "tile.update";
     public const string TileArchive = "tile.archive";
     public const string TileLifecycle = "tile.lifecycle";
@@ -236,3 +237,11 @@ public sealed record StartExecutionCommandPayload(
 public sealed record FinishExecutionCommandPayload(
     [property: JsonPropertyName("kind")] int Kind,
     [property: JsonPropertyName("note")] string? Note);
+
+/// <summary>
+/// `CancelSourceTileBody` (POST /v1/source-tiles/{id}/cancel payload).
+/// `reason` is the numeric `domain::source_tile::state::cancel_reason`
+/// registry: 0=USER, 1=CLEANUP, 2=MIGRATION.
+/// </summary>
+public sealed record CancelSourceTileCommandPayload(
+    [property: JsonPropertyName("reason")] int Reason);

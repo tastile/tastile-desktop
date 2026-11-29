@@ -301,6 +301,29 @@ public sealed class SyncCommandService
             expectedRevision);
     }
 
+    /// <summary>
+    /// Cancels a source tile (`POST /v1/source-tiles/{id}/cancel`) — the
+    /// source-level counterpart of archive for recurring definitions
+    /// (desktop#80). `reason` uses the `cancel_reason` registry
+    /// (0=USER).
+    /// </summary>
+    public Task<CommandSubmitResult> CancelSourceTileAsync(
+        string sourceTileId,
+        int reason = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceTileId))
+        {
+            return Task.FromResult(CommandSubmitResult.Rejected("source tile id is required"));
+        }
+        return SubmitSimpleAsync(
+            SyncCommandKind.SourceCancel,
+            "POST",
+            $"/v1/source-tiles/{sourceTileId}/cancel",
+            new CancelSourceTileCommandPayload(reason),
+            cancellationToken);
+    }
+
     /// <summary>Updates tile fields (`POST /v1/tiles/{id}/update`). Only non-null fields are sent.</summary>
     public async Task<CommandSubmitResult> UpdateTileAsync(
         string tileId,

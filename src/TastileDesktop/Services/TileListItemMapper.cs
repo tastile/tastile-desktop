@@ -53,6 +53,7 @@ public static class TileListItemMapper
             RecurrenceWindowStartMin = effectiveRecurrence?.WindowStartMin,
             RecurrenceWindowEndMin = effectiveRecurrence?.WindowEndMin,
             RecurrenceExpression = effectiveRecurrence?.Expression,
+            IsSourceTile = tv.Source is not null,
         };
     }
 }

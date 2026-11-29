@@ -139,13 +139,18 @@ public static class CreateTileSourceMapper
     /// definition, so everything the form does not author — plan
     /// internals, flows, relations, `split_policy`, `priority`, tile
     /// icon/external_id — is preserved verbatim from the detail
-    /// read-back. Returns the expected revision and source tile id the
-    /// caller must send with the command envelope.
+    /// read-back. `baseline` is the form draft captured right after
+    /// hydration; members whose driving inputs did not change are kept
+    /// from the persisted schedule instead of being rebuilt, so a
+    /// no-op save cannot degrade values the form cannot express
+    /// (desktop#80). Returns the expected revision and source tile id
+    /// the caller must send with the command envelope.
     /// </summary>
     public static bool TryBuildUpdatePayload(
         CreateTileFormState state,
         DateTimeOffset now,
         JsonElement detail,
+        CreateTileDraft? baseline,
         out SourceTileCreatePayloadWire? payload,
         out long expectedRevision,
         out string? sourceTileId,
@@ -218,6 +223,27 @@ public static class CreateTileSourceMapper
             return false;
         }
 
+        // Dirty-field tracking (desktop#80): only schedule members whose
+        // driving inputs changed since hydration are rebuilt. Everything
+        // else keeps the persisted value verbatim, so values the form
+        // cannot express (non-minute durations, sub-day interval units,
+        // non-daily range windows, `offset_min`, `excluded_dates`,
+        // `scope_window`, `active_condition`) survive a save the user
+        // did not intend to change. A null baseline means "no
+        // hydration snapshot" — every group counts as dirty.
+        var current = state.ToDraft();
+        var cadenceDirty = baseline is null || CadenceChanged(baseline, current);
+        var monthlyDirty = baseline is null || MonthlyChanged(baseline, current);
+        var endDirty = baseline is null || baseline.RecurringEndDate != current.RecurringEndDate;
+        var durationDirty = baseline is null
+            || baseline.WorkHours != current.WorkHours
+            || baseline.WorkMinutes != current.WorkMinutes;
+        var windowDirty = baseline is null
+            || baseline.TimeModel != current.TimeModel
+            || baseline.TimeOfDayMode != current.TimeOfDayMode
+            || baseline.TimeOfDayStart != current.TimeOfDayStart
+            || baseline.TimeOfDayEnd != current.TimeOfDayEnd;
+
         // Tile: patch only the fields the form authors; icon/external_id
         // and any unknown keys survive from the read-back.
         var tileNode = JsonNode.Parse(definition.GetProperty("tile").GetRawText()) as JsonObject;
@@ -244,18 +270,51 @@ public static class CreateTileSourceMapper
         // Schedule: clone the persisted schedule so members the form does
         // not author (`split_policy`, `priority`, `scope_window`,
         // `active_condition`, unknown keys) survive the full replacement.
-        // Only the form-authored members are overwritten; inside
-        // `generation`, keys the form cannot express (`excluded_dates`,
-        // `offset_min`, unknown keys) merge back from the read-back.
+        // Form-authored members are overwritten only when their driving
+        // inputs actually changed since hydration; unchanged members keep
+        // the persisted value so lossy form round-trips cannot degrade
+        // them (desktop#80).
         var scheduleNode = JsonNode.Parse(readSchedule.GetRawText()) as JsonObject;
         if (scheduleNode is null)
         {
             errorKey = "CreateTile_SourceReadbackMissing";
             return false;
         }
-        scheduleNode["required_duration_ms"] = durationMs;
-        scheduleNode["generation"] = MergeGeneration(generation, persistedGeneration);
-        scheduleNode["window"] = JsonNode.Parse(window.GetRawText());
+        if (durationDirty)
+        {
+            scheduleNode["required_duration_ms"] = durationMs;
+        }
+        scheduleNode["generation"] = MergeGeneration(
+            generation, persistedGeneration, cadenceDirty, monthlyDirty, endDirty);
+        if (windowDirty)
+        {
+            scheduleNode["window"] = JsonNode.Parse(window.GetRawText());
+        }
+        else if (durationDirty
+            && readSchedule.TryGetProperty("window", out var persistedWindow)
+            && persistedWindow.ValueKind == JsonValueKind.Object
+            && readSchedule.TryGetProperty("required_duration_ms", out var persistedDuration)
+            && persistedDuration.TryGetInt64(out var oldDurationMs)
+            && persistedWindow.TryGetProperty("start_offset_ms", out var persistedStart)
+            && persistedStart.TryGetInt64(out var windowStartMs)
+            && persistedWindow.TryGetProperty("end_offset_ms", out var persistedEnd)
+            && persistedEnd.TryGetInt64(out var windowEndMs)
+            && windowEndMs - windowStartMs == oldDurationMs)
+        {
+            // Duration-derived window (single anchor `start..start+dur`
+            // or tight `0..dur`): the form cannot re-author it from the
+            // time inputs alone, so keep the persisted start offset
+            // verbatim — sub-minute precision survives — and move only
+            // the end by the new duration. Fixed range windows
+            // (span != duration) are time-bounded, not duration-bounded,
+            // and stay untouched.
+            var adjustedWindow = JsonNode.Parse(persistedWindow.GetRawText()) as JsonObject;
+            if (adjustedWindow is not null)
+            {
+                adjustedWindow["end_offset_ms"] = windowStartMs + durationMs;
+                scheduleNode["window"] = adjustedWindow;
+            }
+        }
 
         payload = new SourceTileCreatePayloadWire(
             Tile: JsonSerializer.Deserialize<SourceTileDefinitionWire>(tileNode.ToJsonString())!,
@@ -275,11 +334,41 @@ public static class CreateTileSourceMapper
         => JsonDocument.Parse(element.GetRawText()).RootElement.Clone();
 
     /// <summary>
-    /// Generation members the recurring form authors. Everything else on
-    /// the persisted generation (`excluded_dates`, `offset_min`, and any
-    /// key core adds later) is carried over verbatim so an edit cannot
-    /// drop data the form cannot express (desktop#80).
+    /// Generation members the recurring form can author, grouped by the
+    /// form inputs that drive them. Members outside every group
+    /// (`excluded_dates`, `offset_min`, unknown keys) are never authored
+    /// and are always preserved from the read-back.
     /// </summary>
+    private static readonly HashSet<string> CadenceGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "kind",
+        "interval_ms",
+        "weekday_mask",
+    };
+
+    private static readonly HashSet<string> MonthlyGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "monthly_rule",
+    };
+
+    /// <summary>
+    /// `starts_at` / `date_range_start` / `at` have no recurring-form
+    /// input — the window only edits the repeat end — so they are always
+    /// preserved from the read-back.
+    /// </summary>
+    private static readonly HashSet<string> AnchoredGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "at",
+        "starts_at",
+        "date_range_start",
+    };
+
+    private static readonly HashSet<string> EndGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "ends_at",
+        "date_range_end",
+    };
+
     private static readonly HashSet<string> AuthoredGenerationKeys = new(StringComparer.Ordinal)
     {
         "kind",
@@ -293,27 +382,64 @@ public static class CreateTileSourceMapper
         "date_range_end",
     };
 
+    private static bool CadenceChanged(CreateTileDraft baseline, CreateTileDraft current)
+        => baseline.RepeatMode != current.RepeatMode
+            || baseline.IntervalValue != current.IntervalValue
+            || baseline.IntervalUnit != current.IntervalUnit
+            || baseline.RecurrenceFrequency != current.RecurrenceFrequency
+            || baseline.RecurrenceInterval != current.RecurrenceInterval
+            || !WeekdaySetsEqual(baseline.RecurrenceWeekdays, current.RecurrenceWeekdays);
+
+    private static bool MonthlyChanged(CreateTileDraft baseline, CreateTileDraft current)
+        => baseline.MonthlyKind != current.MonthlyKind
+            || baseline.MonthlyDayOfMonth != current.MonthlyDayOfMonth
+            || baseline.MonthlyWeekOfMonth != current.MonthlyWeekOfMonth
+            || baseline.MonthlyWeekday != current.MonthlyWeekday;
+
+    private static bool WeekdaySetsEqual(IList<int>? a, IList<int>? b)
+    {
+        var setA = a is null ? new HashSet<int>() : new HashSet<int>(a);
+        var setB = b is null ? new HashSet<int>() : new HashSet<int>(b);
+        return setA.SetEquals(setB);
+    }
+
     /// <summary>
-    /// Overlays the rebuilt generation with the persisted members the
-    /// form does not author. Authored keys always come from the rebuilt
-    /// node, so switching repeat modes correctly drops stale members
-    /// (e.g. `monthly_rule` when leaving monthly).
+    /// Overlays the rebuilt generation with persisted members the form
+    /// did not change. For each persisted member: unmodeled keys are
+    /// always carried over; authored keys are carried over only while
+    /// their driving input group is unchanged — a dirty group takes the
+    /// rebuilt value so switching repeat modes correctly drops stale
+    /// members (e.g. `monthly_rule` when leaving monthly).
     /// </summary>
-    private static JsonNode MergeGeneration(JsonElement rebuilt, JsonElement persisted)
+    private static JsonNode MergeGeneration(
+        JsonElement rebuilt,
+        JsonElement persisted,
+        bool cadenceDirty,
+        bool monthlyDirty,
+        bool endDirty)
     {
         var node = JsonNode.Parse(rebuilt.GetRawText()) as JsonObject;
         if (node is null)
         {
             return JsonNode.Parse(rebuilt.GetRawText())!;
         }
-        if (persisted.ValueKind == JsonValueKind.Object)
+        if (persisted.ValueKind != JsonValueKind.Object)
         {
-            foreach (var member in persisted.EnumerateObject())
+            return node;
+        }
+        foreach (var member in persisted.EnumerateObject())
+        {
+            if (!AuthoredGenerationKeys.Contains(member.Name))
             {
-                if (AuthoredGenerationKeys.Contains(member.Name))
-                {
-                    continue;
-                }
+                node[member.Name] = JsonNode.Parse(member.Value.GetRawText());
+                continue;
+            }
+            var preserve = AnchoredGenerationKeys.Contains(member.Name)
+                || (CadenceGenerationKeys.Contains(member.Name) && !cadenceDirty)
+                || (MonthlyGenerationKeys.Contains(member.Name) && !monthlyDirty)
+                || (EndGenerationKeys.Contains(member.Name) && !endDirty);
+            if (preserve)
+            {
                 node[member.Name] = JsonNode.Parse(member.Value.GetRawText());
             }
         }

@@ -260,7 +260,7 @@ public sealed class CreateTileSourceMapperUpdateTests
     public void Update_PreservesUnauthoredFields_FromReadback()
     {
         Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
-            State(), Now, Detail(), out var payload, out var revision, out var sourceId, out _));
+            State(), Now, Detail(), null, out var payload, out var revision, out var sourceId, out _));
 
         Assert.Equal(7, revision);
         Assert.Equal("src-1", sourceId);
@@ -336,7 +336,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         state.RepeatMode = CreateTileRepeatMode.Daily;
 
         Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
-            state, Now, detail, out var payload, out _, out _, out _));
+            state, Now, detail, null, out var payload, out _, out _, out _));
 
         var generation = JsonSerializer.SerializeToElement(payload!).GetProperty("schedule")
             .GetProperty("generation");
@@ -376,7 +376,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         """).RootElement.Clone();
 
         var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
-            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+            State(), Now, detail, null, out var payload, out _, out _, out var errorKey);
 
         Assert.False(ok);
         Assert.Null(payload);
@@ -401,7 +401,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         """).RootElement.Clone();
 
         var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
-            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+            State(), Now, detail, null, out var payload, out _, out _, out var errorKey);
 
         Assert.False(ok);
         Assert.Null(payload);
@@ -414,7 +414,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         var detail = JsonDocument.Parse("""{"source":{"revision":1,"source_tile_id":"s"}}""").RootElement.Clone();
 
         var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
-            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+            State(), Now, detail, null, out var payload, out _, out _, out var errorKey);
 
         Assert.False(ok);
         Assert.Null(payload);
@@ -428,7 +428,7 @@ public sealed class CreateTileSourceMapperUpdateTests
         state.ObjectiveMode = "finish_once";
 
         var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
-            state, Now, Detail(), out _, out _, out _, out var errorKey);
+            state, Now, Detail(), null, out _, out _, out _, out var errorKey);
 
         Assert.False(ok);
         Assert.Equal("CreateTile_RecurringUnsupported", errorKey);
@@ -499,12 +499,269 @@ public sealed class CreateTileSourceMapperRelationsWireTests
             """);
 
         var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
-            state, Now, detail, out var payload, out var expectedRevision, out var sourceTileId, out var errorKey);
+            state, Now, detail, null, out var payload, out var expectedRevision, out var sourceTileId, out var errorKey);
 
         Assert.True(ok, errorKey);
         Assert.Equal(3, expectedRevision);
         Assert.Equal("01a22331-94e4-7502-b648-82c038ac6044", sourceTileId);
         var json = JsonSerializer.SerializeToElement(payload);
         Assert.Equal(JsonValueKind.Array, json.GetProperty("relations").ValueKind);
+    }
+}
+
+/// <summary>
+/// Hydration (detail read-back -> form state) and the dirty-field
+/// preservation contract of the §17 update path (desktop#80).
+/// </summary>
+public sealed class CreateTileSourceHydratorTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 24, 12, 0, 0, TimeSpan.Zero);
+
+    private const string WeeklyDetailJson = """
+    {
+      "source": {
+        "source_tile_id": "src-1",
+        "revision": 4,
+        "schedule": {
+          "required_duration_ms": 1800000,
+          "generation": {
+            "kind": 1,
+            "starts_at": "2026-11-01T00:00:00Z",
+            "interval_ms": 86400000,
+            "weekday_mask": 42,
+            "ends_at": "2026-12-31T15:00:00Z",
+            "excluded_dates": ["2026-12-25"],
+            "offset_min": 540
+          },
+          "window": {"start_offset_ms": 36000000, "end_offset_ms": 39600000},
+          "split_policy": {"kind": 0},
+          "priority": 2
+        }
+      },
+      "definition": {
+        "tile": {"title": "Weekly sync", "description": "sync desc", "color": "#ff0000", "icon": null, "external_id": null},
+        "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                 "planning": {"placement_rules": [], "nesting_rules": []},
+                 "metrics": [], "decisions": [], "references": []},
+        "flows": [],
+        "relations": []
+      }
+    }
+    """;
+
+    private static JsonElement Detail() => JsonDocument.Parse(WeeklyDetailJson).RootElement.Clone();
+
+    [Fact]
+    public void Hydrate_WeeklySource_MapsMaskWeekdaysTimesAndDuration()
+    {
+        var state = new CreateTileFormState();
+
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(Detail(), state, out var errorKey), errorKey);
+
+        Assert.Equal("Weekly sync", state.Title);
+        Assert.Equal("sync desc", state.Description);
+        Assert.Equal("#ff0000", state.ColorHex);
+        Assert.Equal("recurring", state.ObjectiveMode);
+        Assert.Equal(CreateTileRepeatMode.Weekly, state.RepeatMode);
+        // mask 42 = bits 1,3,5 -> ISO Tue/Thu/Sat -> UI Mon-first indexes 1,3,5.
+        Assert.Equal(new List<int> { 1, 3, 5 }, state.RecurrenceWeekdays);
+        Assert.Equal(30, state.WorkMinutes);
+        Assert.Equal(new TimeSpan(10, 0, 0), state.TimeOfDayStart);
+        Assert.Equal(new TimeSpan(11, 0, 0), state.TimeOfDayEnd);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 15, 0, 0, TimeSpan.Zero), state.RecurringEndDate);
+        Assert.True(state.RecurrenceValidFromEnabled);
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), state.RecurrenceValidFromDate);
+    }
+
+    [Fact]
+    public void Hydrate_Kind0_IsUnsupported()
+    {
+        var detail = JsonDocument.Parse("""
+        {
+          "source": {"source_tile_id": "s", "revision": 1,
+            "schedule": {"required_duration_ms": 60000,
+              "generation": {"kind": 0, "at": "2026-11-30T10:00:00Z"},
+              "window": {"start_offset_ms": 0, "end_offset_ms": 60000},
+              "split_policy": {"kind": 0}, "priority": 0}},
+          "definition": {"tile": {"title": "t", "description": null, "color": null, "icon": null, "external_id": null},
+            "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                     "planning": {"placement_rules": [], "nesting_rules": []},
+                     "metrics": [], "decisions": [], "references": []}}
+        }
+        """).RootElement.Clone();
+
+        var ok = CreateTileSourceHydrator.TryHydrateState(detail, new CreateTileFormState(), out var errorKey);
+
+        Assert.False(ok);
+        Assert.Equal("CreateTile_SourceScheduleUnsupported", errorKey);
+    }
+
+    [Fact]
+    public void Update_NoOpSave_PreservesUnmodeledAndUnchangedMembers()
+    {
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(Detail(), state, out _));
+
+        // Simulate the recurring body's WriteState normalization for a
+        // non-daily mode: the single time anchor survives, the range end
+        // does not. The production baseline is captured after WriteState,
+        // so it already carries the normalized null end.
+        state.TimeOfDayEnd = null;
+        var baseline = state.ToDraft();
+
+        state.Title = "Renamed sync";
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, Detail(), baseline, out var payload, out _, out _, out var errorKey), errorKey);
+
+        var wire = JsonSerializer.SerializeToElement(payload!);
+        var schedule = wire.GetProperty("schedule");
+        var generation = schedule.GetProperty("generation");
+        // Unmodeled members survive verbatim.
+        Assert.Equal(540, generation.GetProperty("offset_min").GetInt32());
+        Assert.Equal("2026-12-25", generation.GetProperty("excluded_dates")[0].GetString());
+        // Anchored members the form cannot edit are preserved exactly,
+        // including the non-midnight ends_at instant.
+        Assert.Equal("2026-11-01T00:00:00Z", generation.GetProperty("starts_at").GetString());
+        Assert.Equal("2026-12-31T15:00:00Z", generation.GetProperty("ends_at").GetString());
+        // Cadence inputs unchanged -> persisted cadence members kept.
+        Assert.Equal(42, generation.GetProperty("weekday_mask").GetInt32());
+        Assert.Equal(86_400_000L, generation.GetProperty("interval_ms").GetInt64());
+        // Window inputs unchanged -> the persisted range window survives
+        // even though the non-daily form cannot re-author its end.
+        var window = schedule.GetProperty("window");
+        Assert.Equal(36_000_000L, window.GetProperty("start_offset_ms").GetInt64());
+        Assert.Equal(39_600_000L, window.GetProperty("end_offset_ms").GetInt64());
+        // Untouched schedule scalars keep persisted values.
+        Assert.Equal(1_800_000L, schedule.GetProperty("required_duration_ms").GetInt64());
+        Assert.Equal(2, schedule.GetProperty("priority").GetInt32());
+        Assert.Equal("Renamed sync", wire.GetProperty("tile").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public void Update_RepeatUntilChange_RebuildsOnlyEndMembers()
+    {
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(Detail(), state, out _));
+        var baseline = state.ToDraft();
+
+        state.RecurringEndDate = new DateTimeOffset(2027, 1, 31, 0, 0, 0, TimeSpan.Zero);
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, Detail(), baseline, out var payload, out _, out _, out _));
+
+        var generation = JsonSerializer.SerializeToElement(payload!).GetProperty("schedule")
+            .GetProperty("generation");
+        // ends_at rebuilt from the new repeat-until date...
+        Assert.Equal(new DateTimeOffset(2027, 1, 31, 0, 0, 0, TimeSpan.Zero)
+            .ToUniversalTime().ToString("O"), generation.GetProperty("ends_at").GetString());
+        Assert.Equal("2027-01-31", generation.GetProperty("date_range_end").GetString());
+        // ...while cadence/window/duration stay persisted.
+        Assert.Equal(42, generation.GetProperty("weekday_mask").GetInt32());
+        Assert.Equal("2026-11-01T00:00:00Z", generation.GetProperty("starts_at").GetString());
+        var schedule = JsonSerializer.SerializeToElement(payload!).GetProperty("schedule");
+        Assert.Equal(39_600_000L, schedule.GetProperty("window").GetProperty("end_offset_ms").GetInt64());
+        Assert.Equal(1_800_000L, schedule.GetProperty("required_duration_ms").GetInt64());
+    }
+
+    [Fact]
+    public void Update_DurationChange_PreservesRangeWindow()
+    {
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(Detail(), state, out _));
+        state.TimeOfDayEnd = null;
+        var baseline = state.ToDraft();
+
+        // The fixture window (10:00-11:00) is a fixed range, not
+        // duration-derived — a duration edit must not collapse it.
+        state.WorkMinutes = 45;
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, Detail(), baseline, out var payload, out _, out _, out _));
+
+        var wire = JsonSerializer.SerializeToElement(payload!);
+        var schedule = wire.GetProperty("schedule");
+        Assert.Equal(2_700_000L, schedule.GetProperty("required_duration_ms").GetInt64());
+        var window = schedule.GetProperty("window");
+        Assert.Equal(36_000_000L, window.GetProperty("start_offset_ms").GetInt64());
+        Assert.Equal(39_600_000L, window.GetProperty("end_offset_ms").GetInt64());
+    }
+
+    [Fact]
+    public void Update_DurationChange_MovesAnchorWindowEnd()
+    {
+        // Anchor window: end = start + duration (span == duration), so a
+        // duration edit moves only the end and keeps the persisted
+        // start offset verbatim.
+        var detail = JsonDocument.Parse(
+            WeeklyDetailJson.Replace("\"end_offset_ms\": 39600000", "\"end_offset_ms\": 37800000"))
+            .RootElement.Clone();
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(detail, state, out _));
+        var baseline = state.ToDraft();
+
+        state.WorkMinutes = 45;
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, detail, baseline, out var payload, out _, out _, out _));
+
+        var wire = JsonSerializer.SerializeToElement(payload!);
+        var schedule = wire.GetProperty("schedule");
+        Assert.Equal(2_700_000L, schedule.GetProperty("required_duration_ms").GetInt64());
+        var window = schedule.GetProperty("window");
+        Assert.Equal(36_000_000L, window.GetProperty("start_offset_ms").GetInt64());
+        Assert.Equal(38_700_000L, window.GetProperty("end_offset_ms").GetInt64());
+    }
+
+    [Fact]
+    public void Update_CadenceChange_RebuildsCadenceAndDropsStaleMembers()
+    {
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(Detail(), state, out _));
+        var baseline = state.ToDraft();
+
+        // Weekly -> daily: cadence group is dirty, monthly/end groups clean.
+        state.RepeatMode = CreateTileRepeatMode.Daily;
+        state.RecurrenceWeekdays = null;
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, Detail(), baseline, out var payload, out _, out _, out _));
+
+        var generation = JsonSerializer.SerializeToElement(payload!).GetProperty("schedule")
+            .GetProperty("generation");
+        Assert.Equal(1, generation.GetProperty("kind").GetInt32());
+        Assert.Equal(86_400_000L, generation.GetProperty("interval_ms").GetInt64());
+        // weekday_mask rebuilt for daily (null) instead of keeping 42.
+        Assert.Equal(JsonValueKind.Null, generation.GetProperty("weekday_mask").ValueKind);
+        // Unchanged groups still preserved.
+        Assert.Equal("2026-12-31T15:00:00Z", generation.GetProperty("ends_at").GetString());
+        Assert.Equal(540, generation.GetProperty("offset_min").GetInt32());
+    }
+
+    [Fact]
+    public void Hydrate_MonthlyByWeekday_RoundTripsIsoWeekday()
+    {
+        var detail = JsonDocument.Parse("""
+        {
+          "source": {"source_tile_id": "s", "revision": 2,
+            "schedule": {"required_duration_ms": 3600000,
+              "generation": {"kind": 3, "starts_at": "2026-11-01T00:00:00Z",
+                "monthly_rule": {"kind": 1, "week_of_month": 2, "weekday": 7}},
+              "window": {"start_offset_ms": 0, "end_offset_ms": 3600000},
+              "split_policy": {"kind": 0}, "priority": 0}},
+          "definition": {"tile": {"title": "t", "description": null, "color": null, "icon": null, "external_id": null},
+            "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                     "planning": {"placement_rules": [], "nesting_rules": []},
+                     "metrics": [], "decisions": [], "references": []}}
+        }
+        """).RootElement.Clone();
+
+        var state = new CreateTileFormState();
+        Assert.True(CreateTileSourceHydrator.TryHydrateState(detail, state, out var errorKey), errorKey);
+
+        Assert.Equal(CreateTileRepeatMode.Monthly, state.RepeatMode);
+        Assert.Equal(CreateTileMonthlyKind.ByWeekday, state.MonthlyKind);
+        Assert.Equal(2, state.MonthlyWeekOfMonth);
+        Assert.Equal(0, state.MonthlyWeekday); // ISO 7 (Sunday) -> UI index 0.
     }
 }

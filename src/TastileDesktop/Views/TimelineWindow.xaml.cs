@@ -427,10 +427,25 @@ public sealed partial class TimelineWindow : Window
 
         try
         {
-            // NF04-D04: seed the edit form from the local read model —
+            Services.OfflineCommandRuntime.Shared.EnsureSyncStream();
+
+            // NF04-D04: recurring occurrences are placements of a
+            // SourceTile — editing them edits the source definition
+            // through /v1/source-tiles, not the single tile.
+            var sourceTileId = Services.OfflineCommandRuntime.Shared
+                .TryGetSourceTileIdForTileOrPlacement(tileId);
+            if (sourceTileId is not null)
+            {
+                var sourceWindow = CreateTileWindow.ForSourceEdit(sourceTileId);
+                sourceWindow.Closed += (_, _) => _ = ViewModel.RefreshAsync(forcePublish: true);
+                FloatingWindowHelper.CenterOnQuickPanelDisplay(sourceWindow, _settings.Current);
+                sourceWindow.Activate();
+                return;
+            }
+
+            // Seed the edit form from the local read model —
             // the legacy /v1/tiles/{id}/editable endpoint only returns a
             // boolean on v1, and offline editing must not hit the network.
-            Services.OfflineCommandRuntime.Shared.EnsureSyncStream();
             var freshTile = Services.OfflineCommandRuntime.Shared.GetEditableTile(tileId);
             if (freshTile == null)
             {

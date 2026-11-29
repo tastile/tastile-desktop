@@ -124,7 +124,7 @@ public sealed class LiveCrossClientTests
         {
             Assert.True(
                 CreateTileSourceMapper.TryBuildUpdatePayload(
-                    editedState, DateTimeOffset.UtcNow, detailDoc.RootElement,
+                    editedState, DateTimeOffset.UtcNow, detailDoc.RootElement, baseline: null,
                     out var updatePayload, out var expectedRevision, out var mappedId, out var updateError),
                 "mapper must build the update payload: " + updateError);
             Assert.NotNull(updatePayload);
