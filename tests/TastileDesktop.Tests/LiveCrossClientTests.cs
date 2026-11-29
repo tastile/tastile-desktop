@@ -87,7 +87,9 @@ public sealed class LiveCrossClientTests
             diag.AppendLine($"XCLIENT_PENDING seq={pending.Seq} kind={pending.Kind} method={pending.HttpMethod} path={pending.Path} state={pending.State} attempts={pending.AttemptCount} lastError={pending.LastError}");
             diag.AppendLine($"XCLIENT_ENVELOPE {pending.EnvelopeJson}");
         }
-        File.WriteAllText(@"C:\WSL\xclient-diag.txt", diag.ToString());
+        // Diagnostics stay inside the per-run temp directory — never a
+        // fixed host path (desktop#80).
+        File.WriteAllText(Path.Combine(dir, "flush-diag.txt"), diag.ToString());
         Assert.Equal(0, created.Flush!.Conflicts);
         Assert.Equal(0, created.Flush.Failed);
         Assert.Equal(0, created.Flush.Remaining);
@@ -151,12 +153,67 @@ public sealed class LiveCrossClientTests
         var placements = await WaitForPlacementsAsync(http, sourceId!, TimeSpan.FromSeconds(90));
         Assert.NotNull(placements);
         Assert.NotEmpty(placements!);
-        Console.WriteLine($"XCLIENT_PLACEMENTS={placements!.Count}");
+
+        // Semantic assertions, not just non-empty: the edited form authors
+        // a weekly Mon/Wed/Fri repeat (desktop chips are Sunday-first:
+        // 1=Mon, 3=Wed, 5=Fri) inside a 11:00–11:45 window with the default
+        // 30-minute duration. offset_min is null, which core treats as
+        // UTC, so placement starts must land at 11:00 UTC on those
+        // weekdays and span exactly 30 minutes (desktop#80).
+        var expectedWeekdays = new[]
+        {
+            DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Friday,
+        };
+        foreach (var placement in placements!)
+        {
+            var start = DateTimeOffset.Parse(
+                placement.GetProperty("start").GetString()!).UtcDateTime;
+            var end = DateTimeOffset.Parse(
+                placement.GetProperty("end").GetString()!).UtcDateTime;
+            Assert.Contains(start.DayOfWeek, expectedWeekdays);
+            Assert.Equal(new TimeSpan(11, 0, 0), start.TimeOfDay);
+            Assert.Equal(TimeSpan.FromMinutes(30), end - start);
+        }
+        // A 30-day horizon holds 12–13 Mon/Wed/Fri slots; require a
+        // meaningful recurrence count rather than a single materialized
+        // placement, while leaving headroom for async worker progress.
+        Assert.True(
+            placements!.Count >= 4,
+            $"expected recurring placements across the horizon, got {placements.Count}");
+        Console.WriteLine($"XCLIENT_PLACEMENTS={placements.Count}");
 
         // Evidence for the other clients: the id and title of the Source
         // this Desktop session created and edited.
         Console.WriteLine($"XCLIENT_SOURCE_ID={sourceId}");
         Console.WriteLine($"XCLIENT_SOURCE_TITLE={editedTitle}");
+
+        // Best-effort cleanup: cancel the scenario Source so repeated
+        // runs do not accumulate recurring placements on the shared
+        // backend. Failure here must not fail the scenario itself.
+        try
+        {
+            var cancelBody = JsonSerializer.Serialize(new
+            {
+                envelope = new
+                {
+                    expected_revision = 2L,
+                    idempotency_key = Guid.NewGuid().ToString(),
+                    observed_at = DateTimeOffset.UtcNow.ToString("O"),
+                    payload = new { reason = 1 }, // cancel_reason::CLEANUP
+                },
+            });
+            using var cancelRequest = new HttpRequestMessage(
+                HttpMethod.Post, $"/v1/source-tiles/{sourceId}/cancel")
+            {
+                Content = new StringContent(cancelBody, System.Text.Encoding.UTF8, "application/json"),
+            };
+            var cancelResponse = await http.SendAsync(cancelRequest);
+            Console.WriteLine($"XCLIENT_CLEANUP cancel={(int)cancelResponse.StatusCode}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"XCLIENT_CLEANUP failed: {ex.Message}");
+        }
     }
 
     private static async Task<List<JsonElement>?> WaitForPlacementsAsync(

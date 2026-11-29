@@ -69,12 +69,13 @@ public static class CreateTileSourceMapper
                 Decisions: EmptyArray,
                 References: EmptyArray),
             Flows: EmptyArray,
-            Schedule: new SourceScheduleDefinitionWire(
-                RequiredDurationMs: durationMs,
-                Generation: generation,
-                Window: window,
-                SplitPolicy: SplitPolicyKind0,
-                Priority: 0),
+            Schedule: JsonSerializer.SerializeToElement(
+                new SourceScheduleDefinitionWire(
+                    RequiredDurationMs: durationMs,
+                    Generation: generation,
+                    Window: window,
+                    SplitPolicy: SplitPolicyKind0,
+                    Priority: 0)),
             Horizon: horizon,
             // core's `CreateSourceTilePayload.relations` is a sequence
             // (`Vec<SourceRelationDefinitionPayload>` with `#[serde(default)]`).
@@ -185,6 +186,31 @@ public static class CreateTileSourceMapper
             errorKey = "CreateTile_SourceReadbackMissing";
             return false;
         }
+        // PUT replaces the whole schedule. Without the persisted schedule
+        // the merge below cannot preserve unmodeled members
+        // (`scope_window`, `active_condition`, `excluded_dates`,
+        // `offset_min`, unknown keys), so refuse rather than silently
+        // rewriting the definition with defaults (desktop#80).
+        if (!source.TryGetProperty("schedule", out var readSchedule) ||
+            readSchedule.ValueKind != JsonValueKind.Object)
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        // The recurring form only expresses generation kinds 1 (daily /
+        // weekly / interval cadence) and 3 (monthly). A persisted kind 0
+        // (one-time `at`) or 2 (demand-driven condition) source cannot be
+        // edited faithfully through this form — rebuilding would silently
+        // change its semantics, so reject instead of corrupting it.
+        if (readSchedule.TryGetProperty("generation", out var persistedGeneration) &&
+            persistedGeneration.ValueKind == JsonValueKind.Object &&
+            persistedGeneration.TryGetProperty("kind", out var persistedKind) &&
+            persistedKind.TryGetInt32(out var kindValue) &&
+            kindValue is not (1 or 3))
+        {
+            errorKey = "CreateTile_SourceScheduleUnsupported";
+            return false;
+        }
 
         if (!TryBuildScheduleCore(state, now,
                 out var durationMs, out var generation, out var window, out var horizon, out errorKey))
@@ -215,41 +241,27 @@ public static class CreateTileSourceMapper
                 ? CloneElement(relations)
                 : EmptyArray;
 
-        // Schedule: generation/window/duration come from the form;
-        // split_policy and priority are preserved from the read-back
-        // because the form does not author them.
-        JsonElement splitPolicy = SplitPolicyKind0;
-        var priority = 0;
-        if (source.TryGetProperty("schedule", out var readSchedule) &&
-            readSchedule.ValueKind == JsonValueKind.Object)
+        // Schedule: clone the persisted schedule so members the form does
+        // not author (`split_policy`, `priority`, `scope_window`,
+        // `active_condition`, unknown keys) survive the full replacement.
+        // Only the form-authored members are overwritten; inside
+        // `generation`, keys the form cannot express (`excluded_dates`,
+        // `offset_min`, unknown keys) merge back from the read-back.
+        var scheduleNode = JsonNode.Parse(readSchedule.GetRawText()) as JsonObject;
+        if (scheduleNode is null)
         {
-            if (readSchedule.TryGetProperty("split_policy", out var sp) &&
-                sp.ValueKind == JsonValueKind.Object)
-            {
-                splitPolicy = CloneElement(sp);
-            }
-            if (readSchedule.TryGetProperty("priority", out var pr) &&
-                pr.TryGetInt32(out var prValue))
-            {
-                priority = prValue;
-            }
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
         }
-
-        var scheduleNode = new JsonObject
-        {
-            ["required_duration_ms"] = durationMs,
-            ["generation"] = JsonNode.Parse(generation.GetRawText()),
-            ["window"] = JsonNode.Parse(window.GetRawText()),
-            ["split_policy"] = JsonNode.Parse(splitPolicy.GetRawText()),
-            ["priority"] = priority,
-        };
+        scheduleNode["required_duration_ms"] = durationMs;
+        scheduleNode["generation"] = MergeGeneration(generation, persistedGeneration);
+        scheduleNode["window"] = JsonNode.Parse(window.GetRawText());
 
         payload = new SourceTileCreatePayloadWire(
             Tile: JsonSerializer.Deserialize<SourceTileDefinitionWire>(tileNode.ToJsonString())!,
             Plan: JsonSerializer.Deserialize<SourceTilePlanWire>(planElement.GetRawText())!,
             Flows: flowsElement,
-            Schedule: JsonSerializer.Deserialize<SourceScheduleDefinitionWire>(
-                scheduleNode.ToJsonString())!,
+            Schedule: JsonSerializer.SerializeToElement(scheduleNode),
             Horizon: horizon,
             Relations: relationsElement,
             SourceClientLocalId: definition.TryGetProperty("source_client_local_id", out var localId) &&
@@ -261,6 +273,52 @@ public static class CreateTileSourceMapper
 
     private static JsonElement CloneElement(JsonElement element)
         => JsonDocument.Parse(element.GetRawText()).RootElement.Clone();
+
+    /// <summary>
+    /// Generation members the recurring form authors. Everything else on
+    /// the persisted generation (`excluded_dates`, `offset_min`, and any
+    /// key core adds later) is carried over verbatim so an edit cannot
+    /// drop data the form cannot express (desktop#80).
+    /// </summary>
+    private static readonly HashSet<string> AuthoredGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "kind",
+        "at",
+        "starts_at",
+        "interval_ms",
+        "ends_at",
+        "monthly_rule",
+        "weekday_mask",
+        "date_range_start",
+        "date_range_end",
+    };
+
+    /// <summary>
+    /// Overlays the rebuilt generation with the persisted members the
+    /// form does not author. Authored keys always come from the rebuilt
+    /// node, so switching repeat modes correctly drops stale members
+    /// (e.g. `monthly_rule` when leaving monthly).
+    /// </summary>
+    private static JsonNode MergeGeneration(JsonElement rebuilt, JsonElement persisted)
+    {
+        var node = JsonNode.Parse(rebuilt.GetRawText()) as JsonObject;
+        if (node is null)
+        {
+            return JsonNode.Parse(rebuilt.GetRawText())!;
+        }
+        if (persisted.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var member in persisted.EnumerateObject())
+            {
+                if (AuthoredGenerationKeys.Contains(member.Name))
+                {
+                    continue;
+                }
+                node[member.Name] = JsonNode.Parse(member.Value.GetRawText());
+            }
+        }
+        return node;
+    }
 
     private static long AuthoredDurationMs(CreateTileFormState state)
     {

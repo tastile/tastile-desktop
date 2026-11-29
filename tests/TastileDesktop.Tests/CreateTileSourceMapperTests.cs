@@ -225,10 +225,13 @@ public sealed class CreateTileSourceMapperUpdateTests
         "revision": 7,
         "schedule": {
           "required_duration_ms": 900000,
-          "generation": {"kind": 1, "starts_at": "2026-11-01T00:00:00Z", "interval_ms": 86400000},
+          "generation": {"kind": 1, "starts_at": "2026-11-01T00:00:00Z", "interval_ms": 86400000, "excluded_dates": ["2026-11-20"], "offset_min": 540},
           "window": {"start_offset_ms": 0, "end_offset_ms": 900000},
           "split_policy": {"kind": 1, "min_segment_ms": 600000},
-          "priority": 5
+          "priority": 5,
+          "scope_window": "019f7655-35b5-7a98-9480-003855af3400",
+          "active_condition": "019f7655-35b5-7a98-9480-003855af3500",
+          "future_unknown_member": {"keep": true}
         }
       },
       "definition": {
@@ -286,6 +289,123 @@ public sealed class CreateTileSourceMapperUpdateTests
         Assert.Equal(600000L, schedule.GetProperty("split_policy").GetProperty("min_segment_ms").GetInt64());
         Assert.Equal(5, schedule.GetProperty("priority").GetInt32());
         Assert.Equal(30L * 60 * 1000, schedule.GetProperty("required_duration_ms").GetInt64());
+
+        // Members the form cannot express survive the full replacement:
+        // scope references (core#607), generation-level excluded dates /
+        // offset, and unknown keys core may add later (desktop#80).
+        Assert.Equal("019f7655-35b5-7a98-9480-003855af3400",
+            schedule.GetProperty("scope_window").GetString());
+        Assert.Equal("019f7655-35b5-7a98-9480-003855af3500",
+            schedule.GetProperty("active_condition").GetString());
+        Assert.True(schedule.GetProperty("future_unknown_member").GetProperty("keep").GetBoolean());
+        var generation = schedule.GetProperty("generation");
+        Assert.Equal("2026-11-20", generation.GetProperty("excluded_dates")[0].GetString());
+        Assert.Equal(540, generation.GetProperty("offset_min").GetInt32());
+    }
+
+    [Fact]
+    public void Update_DropsStaleAuthoredGenerationKeys_WhenModeChanges()
+    {
+        // Persisted monthly source edited back to a daily repeat: the
+        // rebuilt generation must not carry a stale monthly_rule.
+        var detail = JsonDocument.Parse("""
+        {
+          "source": {
+            "source_tile_id": "src-1",
+            "revision": 3,
+            "schedule": {
+              "required_duration_ms": 900000,
+              "generation": {"kind": 3, "starts_at": "2026-11-01T00:00:00Z",
+                "monthly_rule": {"kind": 0, "day_of_month": 15},
+                "excluded_dates": ["2026-12-25"], "offset_min": null},
+              "window": {"start_offset_ms": 0, "end_offset_ms": 900000},
+              "split_policy": {"kind": 0},
+              "priority": 0
+            }
+          },
+          "definition": {
+            "tile": {"title": "Old", "description": null, "color": null, "icon": null, "external_id": null},
+            "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                     "planning": {"placement_rules": [], "nesting_rules": []},
+                     "metrics": [], "decisions": [], "references": []}
+          }
+        }
+        """).RootElement.Clone();
+
+        var state = State();
+        state.RepeatMode = CreateTileRepeatMode.Daily;
+
+        Assert.True(CreateTileSourceMapper.TryBuildUpdatePayload(
+            state, Now, detail, out var payload, out _, out _, out _));
+
+        var generation = JsonSerializer.SerializeToElement(payload!).GetProperty("schedule")
+            .GetProperty("generation");
+        Assert.Equal(1, generation.GetProperty("kind").GetInt32());
+        Assert.False(generation.TryGetProperty("monthly_rule", out _));
+        Assert.Equal("2026-12-25", generation.GetProperty("excluded_dates")[0].GetString());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Update_RejectsGenerationKindsTheFormCannotExpress(int kind)
+    {
+        // kind 0 = one-time `at`, kind 2 = demand-driven condition. The
+        // recurring form cannot represent either; rebuilding would
+        // silently change the source semantics (desktop#80).
+        var detail = JsonDocument.Parse($$"""
+        {
+          "source": {
+            "source_tile_id": "src-1",
+            "revision": 3,
+            "schedule": {
+              "required_duration_ms": 900000,
+              "generation": {"kind": {{kind}}, "starts_at": "2026-11-01T00:00:00Z"},
+              "window": {"start_offset_ms": 0, "end_offset_ms": 900000},
+              "split_policy": {"kind": 0},
+              "priority": 0
+            }
+          },
+          "definition": {
+            "tile": {"title": "Old", "description": null, "color": null, "icon": null, "external_id": null},
+            "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                     "planning": {"placement_rules": [], "nesting_rules": []},
+                     "metrics": [], "decisions": [], "references": []}
+          }
+        }
+        """).RootElement.Clone();
+
+        var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
+            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Null(payload);
+        Assert.Equal("CreateTile_SourceScheduleUnsupported", errorKey);
+    }
+
+    [Fact]
+    public void Update_MissingSchedule_IsRejected()
+    {
+        // Without the persisted schedule the merge cannot preserve
+        // unmodeled members; refuse instead of rewriting with defaults.
+        var detail = JsonDocument.Parse("""
+        {
+          "source": {"source_tile_id": "src-1", "revision": 3},
+          "definition": {
+            "tile": {"title": "Old", "description": null, "color": null, "icon": null, "external_id": null},
+            "plan": {"role": 0, "completion": {"root": {"All": []}, "time_requirements": [], "tasks": []},
+                     "planning": {"placement_rules": [], "nesting_rules": []},
+                     "metrics": [], "decisions": [], "references": []}
+          }
+        }
+        """).RootElement.Clone();
+
+        var ok = CreateTileSourceMapper.TryBuildUpdatePayload(
+            State(), Now, detail, out var payload, out _, out _, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Null(payload);
+        Assert.Equal("CreateTile_SourceReadbackMissing", errorKey);
     }
 
     [Fact]
@@ -370,7 +490,11 @@ public sealed class CreateTileSourceMapperRelationsWireTests
                          "metrics":[],"decisions":[],"references":[]},
                 "flows": []
               },
-              "source": {"source_tile_id":"01a22331-94e4-7502-b648-82c038ac6044","revision":3}
+              "source": {"source_tile_id":"01a22331-94e4-7502-b648-82c038ac6044","revision":3,
+                "schedule": {"required_duration_ms": 900000,
+                  "generation": {"kind": 1, "starts_at": "2026-11-01T00:00:00Z", "interval_ms": 86400000},
+                  "window": {"start_offset_ms": 0, "end_offset_ms": 900000},
+                  "split_policy": {"kind": 0}, "priority": 0}}
             }
             """);
 
