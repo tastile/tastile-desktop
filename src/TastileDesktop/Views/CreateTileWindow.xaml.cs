@@ -489,8 +489,12 @@ public sealed partial class CreateTileWindow : Window
                 // §17 full-replacement update: unedited schedule members
                 // are preserved from the detail read-back via the
                 // hydration baseline (desktop#80).
-                if (_editSourceDetail is null ||
-                    !CreateTileSourceMapper.TryBuildUpdatePayload(
+                if (_editSourceDetail is null)
+                {
+                    ShowError(Strings.Get("CreateTile_SourceReadbackMissing"));
+                    return;
+                }
+                if (!CreateTileSourceMapper.TryBuildUpdatePayload(
                         _state, DateTimeOffset.Now, _editSourceDetail.Value, _editBaseline,
                         out var updatePayload, out var expectedRevision,
                         out var updateSourceId, out var updateError))

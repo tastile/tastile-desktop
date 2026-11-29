@@ -45,7 +45,7 @@ public sealed partial class ReflowSourceWindow : Window
         // Default range mirrors the materialization horizon: today + 30d.
         EndDatePicker.Date = today.AddDays(30);
 
-        var hwnd = Microsoft.UI.Win32Interop.GetWindowHandle(this);
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
         Microsoft.UI.Windowing.AppWindow.GetFromWindowId(windowId)
             ?.Resize(new Windows.Graphics.SizeInt32(520, 640));
@@ -55,10 +55,11 @@ public sealed partial class ReflowSourceWindow : Window
     {
         start = default;
         end = default;
-        if (StartDatePicker.Date is not { } startDate || EndDatePicker.Date is not { } endDate)
-        {
-            return false;
-        }
+        // CalendarDatePicker.Date is a non-nullable DateTimeOffset, so both
+        // bounds are always present; the pattern match on a value type was
+        // never exhaustive.
+        var startDate = StartDatePicker.Date;
+        var endDate = EndDatePicker.Date;
         // The pickers are date-granular; the reflow range is half-open
         // [start, end), so the selected end date covers through its last
         // instant — modelled as the following local midnight.
