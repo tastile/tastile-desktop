@@ -96,7 +96,7 @@
   <data name="Settings_PositionBottom" xml:space="preserve"><value>下</value></data>
   <data name="Settings_PositionTop" xml:space="preserve"><value>上</value></data>
   <data name="Settings_Profile" xml:space="preserve"><value>プロファイル</value></data>
-  <data name="Settings_ProfileAwsRemote" xml:space="preserve"><value>AWS リモート (beta.tastile.app)</value></data>
+  <data name="Settings_ProfileCloud" xml:space="preserve"><value>Tastile クラウド</value></data>
   <data name="Settings_PromptEdgeOverlay" xml:space="preserve"><value>エッジオーバーレイ</value></data>
   <data name="Settings_PromptEdgeOverlayHelp" xml:space="preserve"><value>新しいプロンプト表示時に、各ディスプレイの縁に細いアクセント枠を表示します。</value></data>
   <data name="Settings_PromptToastDisplay" xml:space="preserve"><value>プロンプトの表示先</value></data>

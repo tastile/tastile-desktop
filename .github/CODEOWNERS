@@ -33,12 +33,10 @@
 /Directory.Build.props     @rebuildup
 /global.json               @rebuildup
 
-# Auth / token / DPAPI / SSO surface (Cognito Hosted UI + DPAPI credentials).
-/src/TastileDesktop/Services/CognitoAuthService.cs   @rebuildup
+# Auth / token / DPAPI surface (Better Auth + DPAPI credentials).
 /src/TastileDesktop/Services/SecureTokenStore.cs     @rebuildup
 /src/TastileDesktop/Services/CoreApiClient.cs        @rebuildup
 /src/TastileDesktop/Services/AuthService.cs          @rebuildup
-/src/TastileDesktop/Models/CognitoConfig.cs          @rebuildup
 /src/TastileDesktop/Models/AuthSession.cs            @rebuildup
 /src/TastileDesktop/ProtocolHandler.cs               @rebuildup
 
