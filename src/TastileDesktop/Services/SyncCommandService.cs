@@ -301,6 +301,64 @@ public sealed class SyncCommandService
             expectedRevision);
     }
 
+    /// <summary>
+    /// Cancels a source tile (`POST /v1/source-tiles/{id}/cancel`) — the
+    /// source-level counterpart of archive for recurring definitions
+    /// (desktop#80). `reason` uses the `cancel_reason` registry
+    /// (0=USER).
+    /// </summary>
+    public Task<CommandSubmitResult> CancelSourceTileAsync(
+        string sourceTileId,
+        int reason = 0,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceTileId))
+        {
+            return Task.FromResult(CommandSubmitResult.Rejected("source tile id is required"));
+        }
+        return SubmitSimpleAsync(
+            SyncCommandKind.SourceCancel,
+            "POST",
+            $"/v1/source-tiles/{sourceTileId}/cancel",
+            new CancelSourceTileCommandPayload(reason),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Reflows a source tile (`POST /v1/source-tiles/{id}/reflow`) —
+    /// reconsiders only occurrences whose windows overlap `[start, end)`
+    /// (v1/14 §17, desktop#80). `expectedRevision` is mandatory
+    /// server-side; a stale value returns 409. The apply path goes
+    /// through the outbox like every other command; the read-only
+    /// preview (`/reflow/preview`) is a direct API call and must never
+    /// be enqueued.
+    /// </summary>
+    public Task<CommandSubmitResult> ReflowSourceTileAsync(
+        string sourceTileId,
+        long expectedRevision,
+        DateTimeOffset rangeStart,
+        DateTimeOffset rangeEnd,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceTileId))
+        {
+            return Task.FromResult(CommandSubmitResult.Rejected("source tile id is required"));
+        }
+        if (rangeEnd <= rangeStart)
+        {
+            return Task.FromResult(CommandSubmitResult.Rejected("reflow range end must be after start"));
+        }
+        return SubmitSimpleAsync(
+            SyncCommandKind.SourceReflow,
+            "POST",
+            $"/v1/source-tiles/{sourceTileId}/reflow",
+            new ReflowSourceTileCommandPayload(new SpanWire(
+                Start: FormatInstant(rangeStart),
+                End: FormatInstant(rangeEnd))),
+            cancellationToken,
+            expectedRevision);
+    }
+
     /// <summary>Updates tile fields (`POST /v1/tiles/{id}/update`). Only non-null fields are sent.</summary>
     public async Task<CommandSubmitResult> UpdateTileAsync(
         string tileId,

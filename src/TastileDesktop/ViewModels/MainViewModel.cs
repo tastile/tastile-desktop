@@ -403,6 +403,12 @@ public sealed class TileListItem : ObservableObject
     public int? RecurrenceWindowEndMin { get; set; }
     public string? RecurrenceExpression { get; set; }
 
+    /// <summary>
+    /// True when the row is a SourceTile (`TileListView.source` present);
+    /// `Id` is then the source_tile_id for `/v1/source-tiles` (desktop#80).
+    /// </summary>
+    public bool IsSourceTile { get; set; }
+
     public string ScheduledTimeDisplay
     {
         get

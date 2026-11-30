@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TastileDesktop.Models;
 
 namespace TastileDesktop.Services;
@@ -82,6 +83,58 @@ public sealed class OfflineCommandRuntime : IDisposable
             Interruption: null,
             Automation: null,
             Annotation: null);
+    }
+
+    /// <summary>
+    /// SourceTile detail document (v1/14 §17 shape: `source` /
+    /// `definition` / `relations` / `occurrences` / `placements`) from
+    /// the local read model — sync entity kind=1 carries the same JSON
+    /// as `GET /v1/source-tiles/{id}` (v1/14 §6-2), so source editing
+    /// works offline. Returns null when the entity was never synced.
+    /// </summary>
+    public JsonElement? GetSourceTileDetail(string sourceTileId)
+        => Store.GetEntityState(SyncEntityKind.SourceTile, sourceTileId);
+
+    /// <summary>
+    /// Local-first detail read for the source edit form: the synced
+    /// entity when present, otherwise a live `GET
+    /// /v1/source-tiles/{id}` fallback for entities the snapshot has
+    /// not delivered yet. Staleness is guarded server-side by
+    /// `expected_revision` on update (409 surfaces as a conflict).
+    /// </summary>
+    public async Task<JsonElement?> GetSourceTileDetailAsync(
+        string sourceTileId,
+        CancellationToken cancellationToken = default)
+    {
+        var local = GetSourceTileDetail(sourceTileId);
+        if (local is not null)
+        {
+            return local;
+        }
+        return await Api.GetSourceTileDetailAsync(sourceTileId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Resolves a tile/placement id shown in the UI to the SourceTile id
+    /// that owns it, or null when the id is not source-backed. Source
+    /// rows carry `source_tile_id == tile id`; recurring occurrences
+    /// surface as placements whose read view exposes `source_tile_id`.
+    /// </summary>
+    public string? TryGetSourceTileIdForTileOrPlacement(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return null;
+        }
+        if (GetSourceTileDetail(id) is not null)
+        {
+            return id;
+        }
+        var placement = Executions.GetPlacements().FirstOrDefault(p =>
+            string.Equals(p.PlacementId, id, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(p.TileId, id, StringComparison.OrdinalIgnoreCase));
+        return string.IsNullOrWhiteSpace(placement?.SourceTileId) ? null : placement.SourceTileId;
     }
 
     public void Dispose()

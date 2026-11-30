@@ -301,7 +301,18 @@ public sealed partial class TilesWindow : Window, INotifyPropertyChanged
     {
         if (sender is not Button button || button.CommandParameter is not string tileId) return;
 
-        // NF04-D04: seed the edit form from the local read model — the
+        // NF04-D04: SourceTile rows edit the recurring definition
+        // through /v1/source-tiles, not the legacy tile update path.
+        var allTiles = ReadyTiles.Concat(StartedTiles).Concat(DoneTiles);
+        if (allTiles.FirstOrDefault(t => t.Id == tileId)?.IsSourceTile == true)
+        {
+            var sourceWindow = CreateTileWindow.ForSourceEdit(tileId);
+            sourceWindow.Closed += async (_, _) => await RefreshTilesAsync();
+            sourceWindow.Activate();
+            return;
+        }
+
+        // Seed the edit form from the local read model — the
         // legacy /v1/tiles/{id}/editable endpoint only returns a boolean
         // on v1, and offline editing must not depend on the network.
         var freshTile = OfflineCommandRuntime.Shared.GetEditableTile(tileId);

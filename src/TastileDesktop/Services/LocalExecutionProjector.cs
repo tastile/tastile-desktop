@@ -46,7 +46,8 @@ public sealed record LocalPlacementInfo(
     bool Closed,
     string? SpanStart,
     string? SpanEnd,
-    long? Revision);
+    long? Revision,
+    string? SourceTileId = null);
 
 /// <summary>
 /// Read-side projection over the local SQLite read model for the
@@ -179,7 +180,8 @@ public sealed class LocalExecutionProjector
             Closed: ReadBool(root, "close") ?? ReadBool(root, "closed") ?? false,
             SpanStart: ReadString(root, "span_start"),
             SpanEnd: ReadString(root, "span_end"),
-            Revision: ReadLong(root, "revision"));
+            Revision: ReadLong(root, "revision"),
+            SourceTileId: ReadString(root, "source_tile_id"));
     }
 
     /// <summary>Parses state JSON; returns an Undefined element on failure.</summary>

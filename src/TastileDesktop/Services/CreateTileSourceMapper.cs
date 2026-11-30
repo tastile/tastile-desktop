@@ -17,7 +17,6 @@ public static class CreateTileSourceMapper
 {
     private const long MillisPerMinute = 60_000L;
     private const long DayMs = 86_400_000L;
-    private const long WeekMs = 7 * DayMs;
     private const long DefaultDurationMs = 30 * 60_000L;
     private const long HorizonDays = 30;
 
@@ -70,13 +69,20 @@ public static class CreateTileSourceMapper
                 Decisions: EmptyArray,
                 References: EmptyArray),
             Flows: EmptyArray,
-            Schedule: new SourceScheduleDefinitionWire(
-                RequiredDurationMs: durationMs,
-                Generation: generation,
-                Window: window,
-                SplitPolicy: SplitPolicyKind0,
-                Priority: 0),
-            Horizon: horizon);
+            Schedule: JsonSerializer.SerializeToElement(
+                new SourceScheduleDefinitionWire(
+                    RequiredDurationMs: durationMs,
+                    Generation: generation,
+                    Window: window,
+                    SplitPolicy: SplitPolicyKind0,
+                    Priority: 0)),
+            Horizon: horizon,
+            // core's `CreateSourceTilePayload.relations` is a sequence
+            // (`Vec<SourceRelationDefinitionPayload>` with `#[serde(default)]`).
+            // An explicit `null` is rejected by serde with
+            // "invalid type: null, expected a sequence", so the create
+            // payload always carries an array (core#292 wire contract).
+            Relations: EmptyArray);
         return true;
     }
 
@@ -133,13 +139,18 @@ public static class CreateTileSourceMapper
     /// definition, so everything the form does not author — plan
     /// internals, flows, relations, `split_policy`, `priority`, tile
     /// icon/external_id — is preserved verbatim from the detail
-    /// read-back. Returns the expected revision and source tile id the
-    /// caller must send with the command envelope.
+    /// read-back. `baseline` is the form draft captured right after
+    /// hydration; members whose driving inputs did not change are kept
+    /// from the persisted schedule instead of being rebuilt, so a
+    /// no-op save cannot degrade values the form cannot express
+    /// (desktop#80). Returns the expected revision and source tile id
+    /// the caller must send with the command envelope.
     /// </summary>
     public static bool TryBuildUpdatePayload(
         CreateTileFormState state,
         DateTimeOffset now,
         JsonElement detail,
+        CreateTileDraft? baseline,
         out SourceTileCreatePayloadWire? payload,
         out long expectedRevision,
         out string? sourceTileId,
@@ -180,12 +191,58 @@ public static class CreateTileSourceMapper
             errorKey = "CreateTile_SourceReadbackMissing";
             return false;
         }
+        // PUT replaces the whole schedule. Without the persisted schedule
+        // the merge below cannot preserve unmodeled members
+        // (`scope_window`, `active_condition`, `excluded_dates`,
+        // `offset_min`, unknown keys), so refuse rather than silently
+        // rewriting the definition with defaults (desktop#80).
+        if (!source.TryGetProperty("schedule", out var readSchedule) ||
+            readSchedule.ValueKind != JsonValueKind.Object)
+        {
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        // The recurring form only expresses generation kinds 1 (daily /
+        // weekly / interval cadence) and 3 (monthly). A persisted kind 0
+        // (one-time `at`) or 2 (demand-driven condition) source cannot be
+        // edited faithfully through this form — rebuilding would silently
+        // change its semantics, so reject instead of corrupting it.
+        if (readSchedule.TryGetProperty("generation", out var persistedGeneration) &&
+            persistedGeneration.ValueKind == JsonValueKind.Object &&
+            persistedGeneration.TryGetProperty("kind", out var persistedKind) &&
+            persistedKind.TryGetInt32(out var kindValue) &&
+            kindValue is not (1 or 3))
+        {
+            errorKey = "CreateTile_SourceScheduleUnsupported";
+            return false;
+        }
 
         if (!TryBuildScheduleCore(state, now,
                 out var durationMs, out var generation, out var window, out var horizon, out errorKey))
         {
             return false;
         }
+
+        // Dirty-field tracking (desktop#80): only schedule members whose
+        // driving inputs changed since hydration are rebuilt. Everything
+        // else keeps the persisted value verbatim, so values the form
+        // cannot express (non-minute durations, sub-day interval units,
+        // non-daily range windows, `offset_min`, `excluded_dates`,
+        // `scope_window`, `active_condition`) survive a save the user
+        // did not intend to change. A null baseline means "no
+        // hydration snapshot" — every group counts as dirty.
+        var current = state.ToDraft();
+        var cadenceDirty = baseline is null || CadenceChanged(baseline, current);
+        var monthlyDirty = baseline is null || MonthlyChanged(baseline, current);
+        var endDirty = baseline is null || baseline.RecurringEndDate != current.RecurringEndDate;
+        var durationDirty = baseline is null
+            || baseline.WorkHours != current.WorkHours
+            || baseline.WorkMinutes != current.WorkMinutes;
+        var windowDirty = baseline is null
+            || baseline.TimeModel != current.TimeModel
+            || baseline.TimeOfDayMode != current.TimeOfDayMode
+            || baseline.TimeOfDayStart != current.TimeOfDayStart
+            || baseline.TimeOfDayEnd != current.TimeOfDayEnd;
 
         // Tile: patch only the fields the form authors; icon/external_id
         // and any unknown keys survive from the read-back.
@@ -206,45 +263,64 @@ public static class CreateTileSourceMapper
             ? CloneElement(flows)
             : EmptyArray;
         var relationsElement = definition.TryGetProperty("relations", out var relations) &&
-            relations.ValueKind != JsonValueKind.Null
+            relations.ValueKind == JsonValueKind.Array
                 ? CloneElement(relations)
-                : (JsonElement?)null;
+                : EmptyArray;
 
-        // Schedule: generation/window/duration come from the form;
-        // split_policy and priority are preserved from the read-back
-        // because the form does not author them.
-        JsonElement splitPolicy = SplitPolicyKind0;
-        var priority = 0;
-        if (source.TryGetProperty("schedule", out var readSchedule) &&
-            readSchedule.ValueKind == JsonValueKind.Object)
+        // Schedule: clone the persisted schedule so members the form does
+        // not author (`split_policy`, `priority`, `scope_window`,
+        // `active_condition`, unknown keys) survive the full replacement.
+        // Form-authored members are overwritten only when their driving
+        // inputs actually changed since hydration; unchanged members keep
+        // the persisted value so lossy form round-trips cannot degrade
+        // them (desktop#80).
+        var scheduleNode = JsonNode.Parse(readSchedule.GetRawText()) as JsonObject;
+        if (scheduleNode is null)
         {
-            if (readSchedule.TryGetProperty("split_policy", out var sp) &&
-                sp.ValueKind == JsonValueKind.Object)
+            errorKey = "CreateTile_SourceReadbackMissing";
+            return false;
+        }
+        if (durationDirty)
+        {
+            scheduleNode["required_duration_ms"] = durationMs;
+        }
+        scheduleNode["generation"] = MergeGeneration(
+            generation, persistedGeneration, cadenceDirty, monthlyDirty, endDirty);
+        if (windowDirty)
+        {
+            scheduleNode["window"] = JsonNode.Parse(window.GetRawText());
+        }
+        else if (durationDirty
+            && readSchedule.TryGetProperty("window", out var persistedWindow)
+            && persistedWindow.ValueKind == JsonValueKind.Object
+            && readSchedule.TryGetProperty("required_duration_ms", out var persistedDuration)
+            && persistedDuration.TryGetInt64(out var oldDurationMs)
+            && persistedWindow.TryGetProperty("start_offset_ms", out var persistedStart)
+            && persistedStart.TryGetInt64(out var windowStartMs)
+            && persistedWindow.TryGetProperty("end_offset_ms", out var persistedEnd)
+            && persistedEnd.TryGetInt64(out var windowEndMs)
+            && windowEndMs - windowStartMs == oldDurationMs)
+        {
+            // Duration-derived window (single anchor `start..start+dur`
+            // or tight `0..dur`): the form cannot re-author it from the
+            // time inputs alone, so keep the persisted start offset
+            // verbatim — sub-minute precision survives — and move only
+            // the end by the new duration. Fixed range windows
+            // (span != duration) are time-bounded, not duration-bounded,
+            // and stay untouched.
+            var adjustedWindow = JsonNode.Parse(persistedWindow.GetRawText()) as JsonObject;
+            if (adjustedWindow is not null)
             {
-                splitPolicy = CloneElement(sp);
-            }
-            if (readSchedule.TryGetProperty("priority", out var pr) &&
-                pr.TryGetInt32(out var prValue))
-            {
-                priority = prValue;
+                adjustedWindow["end_offset_ms"] = windowStartMs + durationMs;
+                scheduleNode["window"] = adjustedWindow;
             }
         }
-
-        var scheduleNode = new JsonObject
-        {
-            ["required_duration_ms"] = durationMs,
-            ["generation"] = JsonNode.Parse(generation.GetRawText()),
-            ["window"] = JsonNode.Parse(window.GetRawText()),
-            ["split_policy"] = JsonNode.Parse(splitPolicy.GetRawText()),
-            ["priority"] = priority,
-        };
 
         payload = new SourceTileCreatePayloadWire(
             Tile: JsonSerializer.Deserialize<SourceTileDefinitionWire>(tileNode.ToJsonString())!,
             Plan: JsonSerializer.Deserialize<SourceTilePlanWire>(planElement.GetRawText())!,
             Flows: flowsElement,
-            Schedule: JsonSerializer.Deserialize<SourceScheduleDefinitionWire>(
-                scheduleNode.ToJsonString())!,
+            Schedule: JsonSerializer.SerializeToElement(scheduleNode),
             Horizon: horizon,
             Relations: relationsElement,
             SourceClientLocalId: definition.TryGetProperty("source_client_local_id", out var localId) &&
@@ -256,6 +332,119 @@ public static class CreateTileSourceMapper
 
     private static JsonElement CloneElement(JsonElement element)
         => JsonDocument.Parse(element.GetRawText()).RootElement.Clone();
+
+    /// <summary>
+    /// Generation members the recurring form can author, grouped by the
+    /// form inputs that drive them. Members outside every group
+    /// (`excluded_dates`, `offset_min`, unknown keys) are never authored
+    /// and are always preserved from the read-back.
+    /// </summary>
+    private static readonly HashSet<string> CadenceGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "kind",
+        "interval_ms",
+        "weekday_mask",
+    };
+
+    private static readonly HashSet<string> MonthlyGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "monthly_rule",
+    };
+
+    /// <summary>
+    /// `starts_at` / `date_range_start` / `at` have no recurring-form
+    /// input — the window only edits the repeat end — so they are always
+    /// preserved from the read-back.
+    /// </summary>
+    private static readonly HashSet<string> AnchoredGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "at",
+        "starts_at",
+        "date_range_start",
+    };
+
+    private static readonly HashSet<string> EndGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "ends_at",
+        "date_range_end",
+    };
+
+    private static readonly HashSet<string> AuthoredGenerationKeys = new(StringComparer.Ordinal)
+    {
+        "kind",
+        "at",
+        "starts_at",
+        "interval_ms",
+        "ends_at",
+        "monthly_rule",
+        "weekday_mask",
+        "date_range_start",
+        "date_range_end",
+    };
+
+    private static bool CadenceChanged(CreateTileDraft baseline, CreateTileDraft current)
+        => baseline.RepeatMode != current.RepeatMode
+            || baseline.IntervalValue != current.IntervalValue
+            || baseline.IntervalUnit != current.IntervalUnit
+            || baseline.RecurrenceFrequency != current.RecurrenceFrequency
+            || baseline.RecurrenceInterval != current.RecurrenceInterval
+            || !WeekdaySetsEqual(baseline.RecurrenceWeekdays, current.RecurrenceWeekdays);
+
+    private static bool MonthlyChanged(CreateTileDraft baseline, CreateTileDraft current)
+        => baseline.MonthlyKind != current.MonthlyKind
+            || baseline.MonthlyDayOfMonth != current.MonthlyDayOfMonth
+            || baseline.MonthlyWeekOfMonth != current.MonthlyWeekOfMonth
+            || baseline.MonthlyWeekday != current.MonthlyWeekday;
+
+    private static bool WeekdaySetsEqual(IList<int>? a, IList<int>? b)
+    {
+        var setA = a is null ? new HashSet<int>() : new HashSet<int>(a);
+        var setB = b is null ? new HashSet<int>() : new HashSet<int>(b);
+        return setA.SetEquals(setB);
+    }
+
+    /// <summary>
+    /// Overlays the rebuilt generation with persisted members the form
+    /// did not change. For each persisted member: unmodeled keys are
+    /// always carried over; authored keys are carried over only while
+    /// their driving input group is unchanged — a dirty group takes the
+    /// rebuilt value so switching repeat modes correctly drops stale
+    /// members (e.g. `monthly_rule` when leaving monthly).
+    /// </summary>
+    private static JsonNode MergeGeneration(
+        JsonElement rebuilt,
+        JsonElement persisted,
+        bool cadenceDirty,
+        bool monthlyDirty,
+        bool endDirty)
+    {
+        var node = JsonNode.Parse(rebuilt.GetRawText()) as JsonObject;
+        if (node is null)
+        {
+            return JsonNode.Parse(rebuilt.GetRawText())!;
+        }
+        if (persisted.ValueKind != JsonValueKind.Object)
+        {
+            return node;
+        }
+        foreach (var member in persisted.EnumerateObject())
+        {
+            if (!AuthoredGenerationKeys.Contains(member.Name))
+            {
+                node[member.Name] = JsonNode.Parse(member.Value.GetRawText());
+                continue;
+            }
+            var preserve = AnchoredGenerationKeys.Contains(member.Name)
+                || (CadenceGenerationKeys.Contains(member.Name) && !cadenceDirty)
+                || (MonthlyGenerationKeys.Contains(member.Name) && !monthlyDirty)
+                || (EndGenerationKeys.Contains(member.Name) && !endDirty);
+            if (preserve)
+            {
+                node[member.Name] = JsonNode.Parse(member.Value.GetRawText());
+            }
+        }
+        return node;
+    }
 
     private static long AuthoredDurationMs(CreateTileFormState state)
     {
@@ -273,8 +462,14 @@ public static class CreateTileSourceMapper
         {
             CreateTileRepeatMode.Daily => JsonSerializer.SerializeToElement(
                 RecurringNode(1, startsAt, DayMs, endsAt, common)),
+            // Weekly repeats are a *daily* cadence filtered by the weekday
+            // mask (core v1/02 §SourceGeneration: kind=1 advances by
+            // `interval_ms` from `starts_at` and applies `weekday_mask` as a
+            // local-date filter on top). A 7-day interval would pin every
+            // candidate to the anchor's weekday, so the mask could never
+            // match and the Source would materialize zero occurrences.
             CreateTileRepeatMode.Weekly => JsonSerializer.SerializeToElement(
-                RecurringNode(1, startsAt, WeekMs, endsAt, common)),
+                RecurringNode(1, startsAt, DayMs, endsAt, common)),
             CreateTileRepeatMode.Interval => IntervalGeneration(state, startsAt, common, endsAt),
             CreateTileRepeatMode.Monthly => MonthlyGeneration(state, startsAt, common, endsAt),
             _ => null,

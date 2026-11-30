@@ -24,6 +24,8 @@ public static class SyncCommandKind
     public const string TileCreate = "tile.create";
     public const string SourceCreate = "source.create";
     public const string SourceUpdate = "source.update";
+    public const string SourceCancel = "source.cancel";
+    public const string SourceReflow = "source.reflow";
     public const string TileUpdate = "tile.update";
     public const string TileArchive = "tile.archive";
     public const string TileLifecycle = "tile.lifecycle";
@@ -236,3 +238,49 @@ public sealed record StartExecutionCommandPayload(
 public sealed record FinishExecutionCommandPayload(
     [property: JsonPropertyName("kind")] int Kind,
     [property: JsonPropertyName("note")] string? Note);
+
+/// <summary>
+/// `CancelSourceTileBody` (POST /v1/source-tiles/{id}/cancel payload).
+/// `reason` is the numeric `domain::source_tile::state::cancel_reason`
+/// registry: 0=USER, 1=CLEANUP, 2=MIGRATION.
+/// </summary>
+public sealed record CancelSourceTileCommandPayload(
+    [property: JsonPropertyName("reason")] int Reason);
+
+/// <summary>
+/// `ReflowSourceTileBody` (POST /v1/source-tiles/{id}/reflow[/preview]
+/// payload): only occurrences whose windows overlap `range` are
+/// reconsidered (desktop#80).
+/// </summary>
+public sealed record ReflowSourceTileCommandPayload(
+    [property: JsonPropertyName("range")] SpanWire Range);
+
+/// <summary>One `unplaced_occurrences` entry from `aggregate_meta`.</summary>
+public sealed record UnplacedOccurrenceInfo(
+    [property: JsonPropertyName("occurrence_id")] string OccurrenceId,
+    [property: JsonPropertyName("reason")] int Reason,
+    [property: JsonPropertyName("required_duration_ms")] long RequiredDurationMs,
+    [property: JsonPropertyName("available_duration_ms")] long AvailableDurationMs,
+    [property: JsonPropertyName("blocked_at")] string? BlockedAt,
+    [property: JsonPropertyName("conflicting_source_tile_id")] string? ConflictingSourceTileId);
+
+/// <summary>
+/// Parsed `aggregate_meta` of a reflow `CommandResponse`: placed
+/// occurrence/placement counts plus the occurrences that could not be
+/// placed and why (v1/09 §配置競合の決定規則と未配置理由).
+/// </summary>
+public sealed record SourceReflowResult(
+    int OccurrenceCount,
+    int PlacementCount,
+    IReadOnlyList<UnplacedOccurrenceInfo> Unplaced);
+
+/// <summary>
+/// `SourceBlockedReason` registry (v1/10 §2, 3 values):
+/// 0=INSUFFICIENT_CAPACITY, 1=LIMIT_CONFLICT, 2=PRIORITY_TIE_CONFLICT.
+/// </summary>
+public static class SourceBlockedReason
+{
+    public const int InsufficientCapacity = 0;
+    public const int LimitConflict = 1;
+    public const int PriorityTieConflict = 2;
+}

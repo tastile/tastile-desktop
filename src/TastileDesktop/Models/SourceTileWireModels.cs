@@ -43,7 +43,17 @@ public sealed record SourceTileCreatePayloadWire(
     [property: JsonPropertyName("tile")] SourceTileDefinitionWire Tile,
     [property: JsonPropertyName("plan")] SourceTilePlanWire Plan,
     [property: JsonPropertyName("flows")] JsonElement Flows,
-    [property: JsonPropertyName("schedule")] SourceScheduleDefinitionWire Schedule,
+    // `schedule` stays an opaque JsonElement: the update path merges the
+    // persisted schedule verbatim, so members the typed record does not
+    // model (`scope_window`, `active_condition`, future fields) must
+    // survive serialization instead of being dropped (desktop#80).
+    [property: JsonPropertyName("schedule")] JsonElement Schedule,
     [property: JsonPropertyName("horizon")] SpanWire Horizon,
-    [property: JsonPropertyName("relations")] JsonElement? Relations = null,
+    // core's command payload models `relations` as a sequence
+    // (`Vec<SourceRelationDefinitionPayload>` with `#[serde(default)]`).
+    // An explicit `null` is rejected with "invalid type: null, expected a
+    // sequence", so a missing relation list is omitted instead of nulled.
+    [property: JsonPropertyName("relations")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    JsonElement? Relations = null,
     [property: JsonPropertyName("source_client_local_id")] string? SourceClientLocalId = null);

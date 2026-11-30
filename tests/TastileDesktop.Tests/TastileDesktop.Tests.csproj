@@ -59,6 +59,8 @@
     <Compile Include="..\..\src\TastileDesktop\Services\CommandOutbox.cs" Link="CommandOutbox.cs" />
     <Compile Include="..\..\src\TastileDesktop\Services\SyncCommandService.cs" Link="SyncCommandService.cs" />
     <Compile Include="..\..\src\TastileDesktop\Services\CreateTileSourceMapper.cs" Link="CreateTileSourceMapper.cs" />
+    <Compile Include="..\..\src\TastileDesktop\Services\CreateTileSourceHydrator.cs" Link="CreateTileSourceHydrator.cs" />
+    <Compile Include="..\..\src\TastileDesktop\Services\SourceReflowResultParser.cs" Link="SourceReflowResultParser.cs" />
     <Compile Include="..\..\src\TastileDesktop\Services\LocalExecutionProjector.cs" Link="LocalExecutionProjector.cs" />
     <Compile Include="..\..\src\TastileDesktop\Services\SyncNotificationService.cs" Link="SyncNotificationService.cs" />
   </ItemGroup>
