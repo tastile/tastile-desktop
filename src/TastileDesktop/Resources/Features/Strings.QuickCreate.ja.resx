@@ -95,6 +95,7 @@
   <data name="CreateTile_UpdateFailed" xml:space="preserve"><value>タイルの更新に失敗しました。</value></data>
   <data name="CreateTile_UpdateFailedWithMessage" xml:space="preserve"><value>タイルの更新に失敗しました: {0}</value></data>
   <data name="CreateTile_ValidationDurationRequired" xml:space="preserve"><value>開始または終了を指定した場合は所要時間が必要です。</value></data>
+  <data name="CreateTile_ValidationMemoDescriptionConflict" xml:space="preserve"><value>説明とメモを同時に保存できません。どちらか一方を空にしてください。</value></data>
   <data name="CreateTile_ValidationRecurrenceEndAfterStart" xml:space="preserve"><value>定期実行の終了時刻は開始時刻より後にしてください。</value></data>
   <data name="CreateTile_ValidationRecurrenceIntervalMin" xml:space="preserve"><value>定期実行の間隔は 1 以上にしてください。</value></data>
   <data name="CreateTile_ValidationStartEndOrder" xml:space="preserve"><value>日時の前後関係を確認してください。</value></data>

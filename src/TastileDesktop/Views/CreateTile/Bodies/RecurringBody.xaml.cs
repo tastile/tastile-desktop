@@ -208,9 +208,18 @@ public sealed partial class RecurringBody : UserControl, ICreateTileBody
         state.DurationManuallyEdited = true;
 
         // Time-of-day rows feed the SourceScheduleDefinition window:
-        // daily repeats author a start/end window, other modes a single
-        // anchor time. Without this the picked times were dropped.
-        if (mode == CreateTileRepeatMode.Daily)
+        // range-authored modes (daily repeats and the window-with-
+        // duration time model, any cadence) write a start/end pair;
+        // single-anchor modes write only the start. Duration-only
+        // authors no times at all — leaving stale values in state
+        // would leak into the baseline comparison (desktop#80).
+        var modelIndex = TimeModelCombo.SelectedIndex;
+        if (modelIndex == 2)
+        {
+            state.TimeOfDayStart = null;
+            state.TimeOfDayEnd = null;
+        }
+        else if (mode == CreateTileRepeatMode.Daily || modelIndex == 1)
         {
             state.TimeOfDayStart = _dailyStart.TimeValue;
             state.TimeOfDayEnd = _dailyEnd.TimeValue;
@@ -344,12 +353,16 @@ public sealed partial class RecurringBody : UserControl, ICreateTileBody
             return;
         }
 
-        if (mode == CreateTileRepeatMode.Interval)
+        if (mode == CreateTileRepeatMode.Interval && model != CreateTileTimeModel.WindowWithDuration)
         {
             TimeRowHost.Children.Add(_timeOfDay);
         }
-        else if (mode == CreateTileRepeatMode.Daily)
+        else if (mode == CreateTileRepeatMode.Daily || model == CreateTileTimeModel.WindowWithDuration)
         {
+            // Daily repeats and the window-with-duration model (any
+            // cadence) author a start/end window — without the end row
+            // the window end the user expects cannot be expressed and
+            // the payload would silently collapse to an anchor window.
             TimeRowHost.Children.Add(_dailyStart);
             TimeRowHost.Children.Add(_dailyEnd);
         }
@@ -435,7 +448,22 @@ public sealed partial class RecurringBody : UserControl, ICreateTileBody
     private void OnMonthlyDayChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => StateChanged?.Invoke(this, EventArgs.Empty);
     private void OnMonthlyWeekChanged(object sender, SelectionChangedEventArgs e) => StateChanged?.Invoke(this, EventArgs.Empty);
     private void OnMonthlyWeekdayChanged(object sender, SelectionChangedEventArgs e) => StateChanged?.Invoke(this, EventArgs.Empty);
-    private void OnTimeModelChanged(object sender, SelectionChangedEventArgs e) => UpdateTimeRow();
+    private void OnTimeModelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // Switching time models swaps which rows are visible; carry the
+        // authored time across so a picked value is not visually lost.
+        if (TimeModelCombo.SelectedIndex == 1 && _dailyStart.TimeValue is null)
+        {
+            _dailyStart.TimeValue = _timeOfDay.TimeValue;
+        }
+        else if (TimeModelCombo.SelectedIndex == 0
+            && CurrentRepeatMode() != CreateTileRepeatMode.Daily
+            && _timeOfDay.TimeValue is null)
+        {
+            _timeOfDay.TimeValue = _dailyStart.TimeValue;
+        }
+        UpdateTimeRow();
+    }
 
     private void OnRepeatUntilToggled(object sender, RoutedEventArgs e)
     {

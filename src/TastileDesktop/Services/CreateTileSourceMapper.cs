@@ -46,6 +46,18 @@ public static class CreateTileSourceMapper
             return false;
         }
 
+        // The source-tile wire (`ScheduleTileDefinition`) has a single
+        // free-text slot (`description`) and no memo field — mirror the
+        // web quick-create rule: memo folds into description when the
+        // description is empty, and both being set is a visible
+        // validation error instead of a silent drop (desktop#80).
+        if (!string.IsNullOrWhiteSpace(state.Description)
+            && !string.IsNullOrWhiteSpace(state.Memo))
+        {
+            errorKey = "CreateTile_ValidationMemoDescriptionConflict";
+            return false;
+        }
+
         if (!TryBuildScheduleCore(state, now,
                 out var durationMs, out var generation, out var window, out var horizon, out errorKey))
         {
@@ -55,7 +67,9 @@ public static class CreateTileSourceMapper
         payload = new SourceTileCreatePayloadWire(
             Tile: new SourceTileDefinitionWire(
                 Title: state.Title.Trim(),
-                Description: string.IsNullOrWhiteSpace(state.Description) ? null : state.Description.Trim(),
+                Description: !string.IsNullOrWhiteSpace(state.Description)
+                    ? state.Description.Trim()
+                    : string.IsNullOrWhiteSpace(state.Memo) ? null : state.Memo.Trim(),
                 Color: string.IsNullOrWhiteSpace(state.ColorHex) ? null : state.ColorHex,
                 Icon: null,
                 ExternalId: null),
@@ -107,13 +121,25 @@ public static class CreateTileSourceMapper
         horizon = null!;
         errorKey = null;
 
+        // A window whose end is not after its start cannot be authored —
+        // BuildWindow would otherwise silently collapse it to an
+        // anchor window at the start time (desktop#80).
+        if (state.TimeModel != CreateTileTimeModel.DurationOnly
+            && state.TimeOfDayStart.HasValue
+            && state.TimeOfDayEnd.HasValue
+            && state.TimeOfDayEnd.Value <= state.TimeOfDayStart.Value)
+        {
+            errorKey = "CreateTile_ValidationRecurrenceEndAfterStart";
+            return false;
+        }
+
         durationMs = AuthoredDurationMs(state);
         var startsAt = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
             ? state.RecurrenceValidFromDate.Value
             : now;
         var endsAt = state.RecurringEndDate;
 
-        var built = BuildGeneration(state, startsAt, endsAt);
+        var built = BuildGeneration(state, startsAt, endsAt, now);
         if (built is null)
         {
             errorKey = "CreateTile_RecurringUnsupported";
@@ -164,6 +190,16 @@ public static class CreateTileSourceMapper
         if (!string.Equals(state.ObjectiveMode, "recurring", StringComparison.Ordinal))
         {
             errorKey = "CreateTile_RecurringUnsupported";
+            return false;
+        }
+        // Same single-slot rule as create: the wire has `description`
+        // but no memo field, so memo folds in only when description is
+        // empty and both-set is a visible error rather than a silent
+        // drop on the full-replacement PUT (desktop#80).
+        if (!string.IsNullOrWhiteSpace(state.Description)
+            && !string.IsNullOrWhiteSpace(state.Memo))
+        {
+            errorKey = "CreateTile_ValidationMemoDescriptionConflict";
             return false;
         }
         if (!detail.TryGetProperty("definition", out var definition) ||
@@ -253,9 +289,9 @@ public static class CreateTileSourceMapper
             return false;
         }
         tileNode["title"] = state.Title.Trim();
-        tileNode["description"] = string.IsNullOrWhiteSpace(state.Description)
-            ? null
-            : state.Description.Trim();
+        tileNode["description"] = !string.IsNullOrWhiteSpace(state.Description)
+            ? state.Description.Trim()
+            : string.IsNullOrWhiteSpace(state.Memo) ? null : state.Memo.Trim();
         tileNode["color"] = string.IsNullOrWhiteSpace(state.ColorHex) ? null : state.ColorHex;
 
         var planElement = CloneElement(definition.GetProperty("plan"));
@@ -455,7 +491,8 @@ public static class CreateTileSourceMapper
     private static JsonElement? BuildGeneration(
         CreateTileFormState state,
         DateTimeOffset startsAt,
-        DateTimeOffset? endsAt)
+        DateTimeOffset? endsAt,
+        DateTimeOffset now)
     {
         var common = CommonFields(state, endsAt);
         return state.RepeatMode switch
@@ -471,7 +508,7 @@ public static class CreateTileSourceMapper
             CreateTileRepeatMode.Weekly => JsonSerializer.SerializeToElement(
                 RecurringNode(1, startsAt, DayMs, endsAt, common)),
             CreateTileRepeatMode.Interval => IntervalGeneration(state, startsAt, common, endsAt),
-            CreateTileRepeatMode.Monthly => MonthlyGeneration(state, startsAt, common, endsAt),
+            CreateTileRepeatMode.Monthly => MonthlyGeneration(state, startsAt, common, endsAt, now),
             _ => null,
         };
     }
@@ -533,9 +570,10 @@ public static class CreateTileSourceMapper
         CreateTileFormState state,
         DateTimeOffset startsAt,
         JsonObject common,
-        DateTimeOffset? endsAt)
+        DateTimeOffset? endsAt,
+        DateTimeOffset now)
     {
-        var rule = BuildMonthlyRule(state);
+        var rule = BuildMonthlyRule(state, now);
         if (rule is null)
         {
             return null;
@@ -610,7 +648,7 @@ public static class CreateTileSourceMapper
     /// kind 1 = by_weekday (week_of_month 1-5, ISO weekday 1-7).
     /// Desktop stores the weekday Sunday-first like the chips.
     /// </summary>
-    private static JsonObject? BuildMonthlyRule(CreateTileFormState state)
+    private static JsonObject? BuildMonthlyRule(CreateTileFormState state, DateTimeOffset now)
     {
         if (state.MonthlyKind == CreateTileMonthlyKind.ByWeekday)
         {
@@ -628,7 +666,9 @@ public static class CreateTileSourceMapper
             };
         }
 
-        var day = state.MonthlyDayOfMonth ?? DateTimeOffset.Now.Day;
+        // Fallback uses the caller-supplied instant so the mapping stays
+        // deterministic under test instead of reading the wall clock.
+        var day = state.MonthlyDayOfMonth ?? now.Day;
         day = Math.Clamp(day, 1, 31);
         return new JsonObject
         {
