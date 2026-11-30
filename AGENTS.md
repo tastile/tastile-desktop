@@ -25,11 +25,11 @@ no local daemon process.
 
 ```
 TastileDesktop/                                tastile-core API
-├── App.xaml.cs                               ──HTTPS + Bearer token─▶  api.<env>.tastile.app  ─▶  tastile-core
+├── App.xaml.cs                               ──HTTPS + Bearer token─▶  api.tastile.app (prod) / staging-api.tastile.app ─▶  tastile-core
 ├── Services/                                                                       (no local daemon)
 │   ├── CoreApiClient.cs            # Bearer + 401-refresh-retry HTTPS client
 │   ├── BetterAuthAuthService.cs    # Native BetterAuth session + refresh + signout
-│   ├── BetterAuthHttpClient.cs     # BetterAuth HTTP endpoints + API-token bridge + /api/cli/token
+│   ├── BetterAuthHttpClient.cs     # BetterAuth HTTP endpoints + /api/mobile/api-token bridge + /api/cli/token
 │   ├── Pkce.cs                     # RFC 7636 verifier/challenge/state + /cli/authorize URL (NF04-D01)
 │   ├── LoopbackCallbackListener.cs # 127.0.0.1:<port>/callback receiver for the PKCE redirect
 │   ├── SecureTokenStore.cs         # DPAPI-protected credentials
@@ -66,10 +66,11 @@ desktop owns outside the API.
 ## Connection Model
 
 - **Auth**: two flows share `BetterAuthAuthService` (see `AuthSession.Flow`):
-  BetterAuth native email/password, and NF04-D01 system-browser Authorization
-  Code + PKCE (`client_id=tastile-desktop`, loopback `/callback`, scoped Core
-  API token via `/api/cli/token`; contract: tastile-web
-  `docs/auth/desktop-auth-contract.md`). Session/API tokens are saved
+  BetterAuth native email/password (session via `/api/auth/*`, scoped Core
+  API token minted via `/api/mobile/api-token`), and NF04-D01 system-browser
+  Authorization Code + PKCE (`client_id=tastile-desktop`, loopback
+  `/callback`, scoped Core API token via `/api/cli/token`; contract:
+  tastile-web `docs/auth/desktop-auth-contract.md`). Session/API tokens are saved
   via DPAPI in `%LOCALAPPDATA%\Tastile\Auth\credentials.bin`.
   `CoreApiClient` adds the session bearer (web session token for password
   flow, Core API token for PKCE) and retries once on 401 after validating.
