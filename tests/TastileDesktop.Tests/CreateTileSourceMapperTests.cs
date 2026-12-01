@@ -212,6 +212,90 @@ public sealed class CreateTileSourceMapperTests
         Assert.Equal(validFrom.ToUniversalTime().ToString("O"), generation.GetProperty("starts_at").GetString());
         Assert.Equal("2026-12-01", generation.GetProperty("date_range_start").GetString());
     }
+
+    [Fact]
+    public void Memo_FoldsIntoDescription_WhenDescriptionEmpty()
+    {
+        // The recurring form has no description input — the memo is the
+        // only free text, and the source-tile wire has a single
+        // `description` slot (web quick-create parity, desktop#80).
+        var state = RecurringState(CreateTileRepeatMode.Daily);
+        state.Memo = "  bring the draft  ";
+
+        Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
+
+        Assert.Equal("bring the draft", payload!.Tile.Description);
+    }
+
+    [Fact]
+    public void MemoAndDescription_BothSet_IsRejected()
+    {
+        var state = RecurringState(CreateTileRepeatMode.Daily);
+        state.Description = "desc";
+        state.Memo = "memo";
+
+        var ok = CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Null(payload);
+        Assert.Equal("CreateTile_ValidationMemoDescriptionConflict", errorKey);
+    }
+
+    [Fact]
+    public void TimeOfDay_EndNotAfterStart_IsRejected()
+    {
+        // Without this guard BuildWindow would silently collapse the
+        // range to an anchor window at the start time.
+        var state = RecurringState(CreateTileRepeatMode.Daily);
+        state.TimeOfDayStart = TimeSpan.FromHours(10);
+        state.TimeOfDayEnd = TimeSpan.FromHours(9);
+
+        var ok = CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out var errorKey);
+
+        Assert.False(ok);
+        Assert.Null(payload);
+        Assert.Equal("CreateTile_ValidationRecurrenceEndAfterStart", errorKey);
+    }
+
+    [Fact]
+    public void WindowWithDuration_Weekly_EmitsRangeWindow()
+    {
+        // The window-with-duration time model authors a start/end pair
+        // for every cadence — the recurring body shows both rows so the
+        // window end reaches the payload instead of collapsing to an
+        // anchor window (desktop#80).
+        var state = RecurringState(CreateTileRepeatMode.Weekly);
+        state.TimeModel = CreateTileTimeModel.WindowWithDuration;
+        state.RecurrenceWeekdays = new List<int> { 1, 3, 5 };
+        state.TimeOfDayStart = TimeSpan.FromHours(9);
+        state.TimeOfDayEnd = TimeSpan.FromHours(17);
+
+        Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
+
+        var schedule = Serialize(payload!.Schedule);
+        var window = schedule.GetProperty("window");
+        Assert.Equal(9L * 60 * 60 * 1000, window.GetProperty("start_offset_ms").GetInt64());
+        Assert.Equal(17L * 60 * 60 * 1000, window.GetProperty("end_offset_ms").GetInt64());
+        var generation = schedule.GetProperty("generation");
+        Assert.Equal(1, generation.GetProperty("kind").GetInt32());
+        // Mon/Wed/Fri -> core bits 0/2/4.
+        Assert.Equal(0b10101, generation.GetProperty("weekday_mask").GetInt32());
+    }
+
+    [Fact]
+    public void Monthly_ByDay_MissingDay_DefaultsFromNow()
+    {
+        var state = RecurringState(CreateTileRepeatMode.Monthly);
+        state.MonthlyKind = CreateTileMonthlyKind.ByDay;
+        state.MonthlyDayOfMonth = null;
+
+        Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
+
+        var rule = Serialize(payload!.Schedule).GetProperty("generation")
+            .GetProperty("monthly_rule");
+        Assert.Equal(0, rule.GetProperty("kind").GetInt32());
+        Assert.Equal(Now.Day, rule.GetProperty("day_of_month").GetInt32());
+    }
 }
 
 public sealed class CreateTileSourceMapperUpdateTests

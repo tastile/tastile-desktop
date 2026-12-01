@@ -95,6 +95,7 @@
   <data name="CreateTile_UpdateFailed" xml:space="preserve"><value>Failed to update tile.</value></data>
   <data name="CreateTile_UpdateFailedWithMessage" xml:space="preserve"><value>Failed to update tile: {0}</value></data>
   <data name="CreateTile_ValidationDurationRequired" xml:space="preserve"><value>Duration is required when start or end is specified.</value></data>
+  <data name="CreateTile_ValidationMemoDescriptionConflict" xml:space="preserve"><value>Description and memo cannot both be saved for a recurring tile; clear one of them.</value></data>
   <data name="CreateTile_ValidationRecurrenceEndAfterStart" xml:space="preserve"><value>Recurring end time must be after start time.</value></data>
   <data name="CreateTile_ValidationRecurrenceIntervalMin" xml:space="preserve"><value>Recurrence interval must be at least 1.</value></data>
   <data name="CreateTile_ValidationStartEndOrder" xml:space="preserve"><value>Check the start and end order.</value></data>
