@@ -140,11 +140,13 @@ public sealed class LiveCrossClientTests
         }
 
         var editedDetail = await http.GetStringAsync($"/v1/source-tiles/{sourceId}");
+        long editedRevision;
         using (var parsed = JsonDocument.Parse(editedDetail))
         {
             var tile = parsed.RootElement.GetProperty("definition").GetProperty("tile");
             Assert.Equal(expected: editedTitle, actual: tile.GetProperty("title").GetString());
-            Assert.Equal(expected: 2, actual: parsed.RootElement.GetProperty("source").GetProperty("revision").GetInt64());
+            editedRevision = parsed.RootElement.GetProperty("source").GetProperty("revision").GetInt64();
+            Assert.Equal(expected: 2, actual: editedRevision);
         }
 
         // The worker materializes occurrences/placements asynchronously; a
@@ -164,7 +166,12 @@ public sealed class LiveCrossClientTests
         {
             DayOfWeek.Monday, DayOfWeek.Wednesday, DayOfWeek.Friday,
         };
-        foreach (var placement in placements!)
+        // WaitForPlacementsAsync already returns only live placements:
+        // the endpoint lists placement history and placements closed by
+        // the edit above stay returned with `closed: true`.
+        var livePlacements = placements!;
+        Assert.NotEmpty(livePlacements);
+        foreach (var placement in livePlacements)
         {
             var start = DateTimeOffset.Parse(
                 placement.GetProperty("start").GetString()!).UtcDateTime;
@@ -178,9 +185,9 @@ public sealed class LiveCrossClientTests
         // meaningful recurrence count rather than a single materialized
         // placement, while leaving headroom for async worker progress.
         Assert.True(
-            placements!.Count >= 4,
-            $"expected recurring placements across the horizon, got {placements.Count}");
-        Console.WriteLine($"XCLIENT_PLACEMENTS={placements.Count}");
+            livePlacements.Count >= 4,
+            $"expected recurring placements across the horizon, got {livePlacements.Count}");
+        Console.WriteLine($"XCLIENT_PLACEMENTS={livePlacements.Count}");
 
         // Evidence for the other clients: the id and title of the Source
         // this Desktop session created and edited.
@@ -192,15 +199,16 @@ public sealed class LiveCrossClientTests
         // backend. Failure here must not fail the scenario itself.
         try
         {
+            // CommandRequest<T> is a flat envelope (expected_revision /
+            // idempotency_key / observed_at / payload) — nesting it under
+            // an "envelope" key fails deserialization server-side and the
+            // cancel silently never applies (desktop#88).
             var cancelBody = JsonSerializer.Serialize(new
             {
-                envelope = new
-                {
-                    expected_revision = 2L,
-                    idempotency_key = Guid.NewGuid().ToString(),
-                    observed_at = DateTimeOffset.UtcNow.ToString("O"),
-                    payload = new { reason = 1 }, // cancel_reason::CLEANUP
-                },
+                expected_revision = editedRevision,
+                idempotency_key = Guid.NewGuid().ToString(),
+                observed_at = DateTimeOffset.UtcNow.ToString("O"),
+                payload = new { reason = 1 }, // cancel_reason::CLEANUP
             });
             using var cancelRequest = new HttpRequestMessage(
                 HttpMethod.Post, $"/v1/source-tiles/{sourceId}/cancel")
@@ -227,7 +235,14 @@ public sealed class LiveCrossClientTests
             var body = await http.GetStringAsync($"/v1/source-tiles/{sourceTileId}/placements");
             using var doc = JsonDocument.Parse(body);
             var items = doc.RootElement.GetProperty("items");
-            var list = items.EnumerateArray().Select(e => e.Clone()).ToList();
+            // The endpoint returns placement history: placements closed by
+            // a schedule edit stay listed with `closed: true`. Wait for a
+            // live placement so the semantic assertions below observe the
+            // current schedule, not superseded rows.
+            var list = items.EnumerateArray()
+                .Where(e => !e.TryGetProperty("closed", out var closed) || closed.ValueKind != JsonValueKind.True)
+                .Select(e => e.Clone())
+                .ToList();
             if (list.Count > 0)
             {
                 return list;
