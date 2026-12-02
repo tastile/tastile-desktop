@@ -214,6 +214,33 @@ public sealed class CreateTileSourceMapperTests
     }
 
     [Fact]
+    public void StartsAt_IsDayAlignedToNowOffsetDate()
+    {
+        var state = RecurringState(CreateTileRepeatMode.Daily);
+
+        Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
+
+        var generation = Serialize(payload!.Schedule).GetProperty("generation");
+        // `now` is 2026-11-24T12:00Z; the recurring anchor must be the
+        // date's midnight in `now`'s offset so minute-of-day window
+        // offsets land on the authored wall-clock time (desktop#88).
+        Assert.Equal(new DateTimeOffset(2026, 11, 24, 0, 0, 0, TimeSpan.Zero).ToUniversalTime().ToString("O"), generation.GetProperty("starts_at").GetString());
+    }
+
+    [Fact]
+    public void StartsAt_ValidFromKeepsLocalDateAtMidnight()
+    {
+        var state = RecurringState(CreateTileRepeatMode.Daily);
+        state.RecurrenceValidFromEnabled = true;
+        state.RecurrenceValidFromDate = new DateTimeOffset(2026, 12, 5, 15, 30, 0, TimeSpan.Zero);
+
+        Assert.True(CreateTileSourceMapper.TryBuildPayload(state, Now, out var payload, out _));
+
+        var generation = Serialize(payload!.Schedule).GetProperty("generation");
+        Assert.Equal(new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero).ToUniversalTime().ToString("O"), generation.GetProperty("starts_at").GetString());
+    }
+
+    [Fact]
     public void Memo_FoldsIntoDescription_WhenDescriptionEmpty()
     {
         // The recurring form has no description input — the memo is the

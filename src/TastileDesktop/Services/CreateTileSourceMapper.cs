@@ -134,9 +134,16 @@ public static class CreateTileSourceMapper
         }
 
         durationMs = AuthoredDurationMs(state);
-        var startsAt = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
-            ? state.RecurrenceValidFromDate.Value
-            : now;
+        // `starts_at` anchors the recurring nominal series and the window
+        // offsets are minute-of-day values relative to it (mirroring the
+        // web wire convention). The anchor must therefore be day-aligned:
+        // a timeful `now` would shift every authored time-of-day window by
+        // the current wall-clock time and can push placements across the
+        // nominal's local date boundary (desktop#88).
+        var anchorDate = state.RecurrenceValidFromEnabled && state.RecurrenceValidFromDate.HasValue
+            ? state.RecurrenceValidFromDate.Value.ToOffset(now.Offset).Date
+            : now.Date;
+        var startsAt = new DateTimeOffset(anchorDate, now.Offset);
         var endsAt = state.RecurringEndDate;
 
         var built = BuildGeneration(state, startsAt, endsAt, now);
