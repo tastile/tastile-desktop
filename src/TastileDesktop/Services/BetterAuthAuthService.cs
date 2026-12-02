@@ -546,15 +546,25 @@ public sealed class BetterAuthAuthService
 
     /// <summary>
     /// Returns the credential to use as a Bearer on v1 API requests.
-    /// Password-flow sessions return the BetterAuth session token (the
-    /// mobile-bridge contract); PKCE sessions return the scoped Core API
-    /// token minted by <c>/api/cli/token</c>.
+    /// Both flows carry a Core API token in <see cref="Models.AuthSession.ApiToken"/>:
+    /// PKCE sessions store the scoped token minted by <c>/api/cli/token</c>,
+    /// password sessions store the token minted by <c>/api/mobile/api-token</c>.
+    /// The BetterAuth session token is a web credential Core cannot resolve
+    /// (desktop#90) and is only used for session validation and sign-out.
     /// </summary>
     public Task<string?> GetAccessTokenAsync()
     {
-        if (_current is { SessionToken: { Length: > 0 } token })
+        if (_current is { } session)
         {
-            return Task.FromResult<string?>(token);
+            if (session.ApiToken is { Length: > 0 } apiToken)
+            {
+                return Task.FromResult<string?>(apiToken);
+            }
+
+            if (session.SessionToken is { Length: > 0 } sessionToken)
+            {
+                return Task.FromResult<string?>(sessionToken);
+            }
         }
 
         return Task.FromResult<string?>(null);
