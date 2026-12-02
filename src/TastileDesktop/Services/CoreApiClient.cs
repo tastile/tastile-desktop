@@ -382,49 +382,64 @@ public class CoreApiClient
     public Task<PendingPromptResponse?> GetPendingPromptAsync()
         => GetJsonAsync<PendingPromptResponse>("/v1/prompts/pending");
 
-    public Task<TimelineTodayResponse?> GetTodayTimelineAsync()
-        => GetJsonAsync<TimelineTodayResponse>("/v1/timeline/today");
-
-    public Task<CalendarProjectionResponse?> GetCalendarProjectionAsync(string viewPath, DateTimeOffset anchorLocal)
+    public async Task<TimelineTodayResponse?> GetTodayTimelineAsync()
     {
-        // Calendar viewport paths come from CalendarViewportResolver; the
-        // desktop ViewPath is built on top of the v1 calendar surface
-        // (e.g. "/v1/calendar/year"), so no further rewriting is needed.
-        var anchor = Uri.EscapeDataString(anchorLocal.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
-        var tzOffset = (int)anchorLocal.Offset.TotalSeconds;
-        return GetJsonAsync<CalendarProjectionResponse>($"{viewPath}?anchor={anchor}&tz_offset={tzOffset}");
+        // v1/14 read model: /v1/timeline/today returns a flat array of
+        // TimelineItemRead objects, not a wrapped { items } envelope.
+        var items = await GetJsonAsync<List<CoreTimelineItemResponse>>("/v1/timeline/today");
+        return items is null
+            ? null
+            : new TimelineTodayResponse(Items: items.Select(MapTimelineItem).ToList());
     }
 
     public async Task<TimelineTodayResponse?> GetTimelineForViewportAsync(TimelineViewportSettings viewport)
     {
         var request = CalendarViewportResolver.Resolve(viewport, DateTimeOffset.Now.ToLocalTime());
-        var projection = await GetCalendarProjectionAsync(request.ViewPath, request.AnchorLocal);
-        if (projection is null)
+        var anchor = Uri.EscapeDataString(request.AnchorLocal.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        var tzOffset = (int)request.AnchorLocal.Offset.TotalSeconds;
+        // /v1/calendar/{day,week,month,year} all return the same flat
+        // TimelineItemRead array covering the resolved window (core
+        // forward_timeline → get_timeline). There is no projection object
+        // with blocks/all_day_spans in the v1 contract (desktop#92).
+        var items = await GetJsonAsync<List<CoreTimelineItemResponse>>(
+            $"{request.ViewPath}?anchor={anchor}&tz_offset={tzOffset}");
+        if (items is null)
         {
             return null;
         }
 
-        var projectedBlocks = viewport.ScaleUnit == TimelineScaleUnit.Week
-            ? projection.Blocks
-            : projection.AllDaySpans.Concat(projection.Blocks).ToList();
-
-        var items = projectedBlocks
-            .OrderBy(block => block.StartAt, StringComparer.Ordinal)
-            .Select(block => new TimelineItemView(
-                Kind: string.IsNullOrWhiteSpace(block.Kind) ? "scheduled" : block.Kind,
-                TileId: block.TileId,
-                SemanticRole: block.SemanticRole,
-                Title: block.Title,
-                StartedAt: block.StartAt,
-                EndedAt: block.EndAt,
-                DurationMin: ResolveDurationMinutes(block.StartAt, block.EndAt),
-                IsActive: block.IsActive))
-            .ToList();
-
         return new TimelineTodayResponse(
-            Items: items,
-            RangeStart: projection.RangeStart,
-            RangeEnd: projection.RangeEnd);
+            Items: items
+                .OrderBy(item => item.Span?.Start, StringComparer.Ordinal)
+                .Select(MapTimelineItem)
+                .ToList(),
+            RangeStart: null,
+            RangeEnd: null);
+    }
+
+    private static TimelineItemView MapTimelineItem(CoreTimelineItemResponse item)
+    {
+        var isLabel = item.Role == 1;
+        var resolutionState = item.Resolution?.State ?? 0;
+        var kind = isLabel
+            ? "label"
+            : resolutionState switch
+            {
+                2 => "blocked",
+                1 => "closed",
+                _ => "scheduled",
+            };
+        var start = item.Span?.Start;
+        var end = item.Span?.End;
+        return new TimelineItemView(
+            Kind: kind,
+            TileId: item.TileId,
+            SemanticRole: isLabel ? "label" : null,
+            Title: item.Content?.Title ?? string.Empty,
+            StartedAt: start ?? string.Empty,
+            EndedAt: end,
+            DurationMin: ResolveDurationMinutes(start, end),
+            IsActive: false);
     }
 
     // Sync API v2 (v1/14 §6, core#558/#559). Status-carrying variants so
@@ -738,53 +753,47 @@ public class CalendarSyncPlanPreviewResponse
     public string WritePolicy { get; set; } = "tastile_owned_only";
 }
 
-public class CalendarProjectionResponse
-{
-    [JsonPropertyName("view")]
-    public string View { get; set; } = "day";
-
-    [JsonPropertyName("range_start")]
-    public string RangeStart { get; set; } = string.Empty;
-
-    [JsonPropertyName("range_end")]
-    public string RangeEnd { get; set; } = string.Empty;
-
-    [JsonPropertyName("grid_start")]
-    public string GridStart { get; set; } = string.Empty;
-
-    [JsonPropertyName("grid_end")]
-    public string GridEnd { get; set; } = string.Empty;
-
-    [JsonPropertyName("blocks")]
-    public List<CalendarProjectionBlockResponse> Blocks { get; set; } = [];
-
-    [JsonPropertyName("all_day_spans")]
-    public List<CalendarProjectionBlockResponse> AllDaySpans { get; set; } = [];
-}
-
-public class CalendarProjectionBlockResponse
+// v1/14 read model wire shape for GET /v1/calendar/* and
+// GET /v1/timeline/today: a flat array of TimelineItemRead. Only the
+// fields the desktop timeline projection consumes are modeled; the
+// remaining members (owner embed, visual, inside, split_*, violations)
+// are ignored by System.Text.Json.
+public class CoreTimelineItemResponse
 {
     [JsonPropertyName("tile_id")]
     public string? TileId { get; set; }
 
+    [JsonPropertyName("content")]
+    public CoreTimelineContentResponse? Content { get; set; }
+
+    [JsonPropertyName("role")]
+    public int Role { get; set; }
+
+    [JsonPropertyName("span")]
+    public CoreTimelineSpanResponse? Span { get; set; }
+
+    [JsonPropertyName("resolution")]
+    public CoreTimelineResolutionResponse? Resolution { get; set; }
+}
+
+public class CoreTimelineContentResponse
+{
     [JsonPropertyName("title")]
-    public string Title { get; set; } = string.Empty;
+    public string? Title { get; set; }
+}
 
-    [JsonPropertyName("kind")]
-    public string Kind { get; set; } = "scheduled";
+public class CoreTimelineSpanResponse
+{
+    [JsonPropertyName("start")]
+    public string? Start { get; set; }
 
-    [JsonPropertyName("is_active")]
-    public bool IsActive { get; set; }
+    [JsonPropertyName("end")]
+    public string? End { get; set; }
+}
 
-    [JsonPropertyName("start_at")]
-    public string StartAt { get; set; } = string.Empty;
-
-    [JsonPropertyName("end_at")]
-    public string EndAt { get; set; } = string.Empty;
-
-    [JsonPropertyName("semantic_role")]
-    public string? SemanticRole { get; set; }
-
-    [JsonPropertyName("all_day")]
-    public bool AllDay { get; set; }
+public class CoreTimelineResolutionResponse
+{
+    // ResolutionState: 0=Open, 1=Closed, 2=Blocked (v1/14 §3).
+    [JsonPropertyName("state")]
+    public int State { get; set; }
 }

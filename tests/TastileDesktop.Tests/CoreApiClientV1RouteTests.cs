@@ -123,7 +123,7 @@ public sealed class CoreApiClientV1RouteTests
             capturedPath = request.RequestUri?.AbsolutePath;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{ "items": [], "range_start": "2026-01-01T00:00:00Z", "range_end": "2026-01-02T00:00:00Z" }"""),
+                Content = new StringContent("""[]"""),
             };
         }))
         {
