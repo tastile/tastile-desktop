@@ -193,7 +193,7 @@ public sealed class BetterAuthAuthServiceTests
     }
 
     [Fact]
-    public async Task GetAccessTokenAsync_ReturnsSessionToken()
+    public async Task GetAccessTokenAsync_ReturnsApiToken()
     {
         var store = new InMemoryTokenStore();
         var handler = new StubHttpHandler
@@ -215,7 +215,27 @@ public sealed class BetterAuthAuthServiceTests
         await service.SignInWithEmailAsync("alice@example.com", "hunter2");
 
         var bearer = await service.GetAccessTokenAsync();
-        Assert.Equal("session_xyz", bearer);
+        Assert.Equal("api_xyz", bearer);
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_FallsBackToSessionToken_WhenApiTokenMissing()
+    {
+        var store = new InMemoryTokenStore
+        {
+            Preload = new AuthSession(
+                SessionToken: "cookie_only",
+                ApiToken: string.Empty,
+                UserId: "u",
+                Email: "x@example.com",
+                ExpiresAt: DateTimeOffset.UtcNow.AddDays(1)),
+        };
+        var service = new BetterAuthAuthService(store, new BetterAuthHttpClient("https://example.test", new HttpClient(new StubHttpHandler()) { BaseAddress = new Uri("https://example.test/") }));
+
+        await service.TryLoadFromStoreAsync();
+
+        var bearer = await service.GetAccessTokenAsync();
+        Assert.Equal("cookie_only", bearer);
     }
 
     [Fact]
