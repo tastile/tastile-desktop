@@ -242,7 +242,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Tastile");
 
-        RuntimeProfileText = Resources.Strings.Get("Settings_ProfileAwsRemote");
+        RuntimeProfileText = Resources.Strings.Get("Settings_ProfileCloud");
         RuntimeAppDataDirText = appDataDir;
         RuntimeDbPathText = Resources.Strings.Get("Settings_LocalDatabaseNone");
         RuntimeSessionPathText = Path.Combine(localAppDataDir, "Auth", "credentials.bin");

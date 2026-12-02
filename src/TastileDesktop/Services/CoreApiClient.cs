@@ -195,6 +195,57 @@ public class CoreApiClient
         return new ApiResult<T>(data, response.StatusCode, true);
     }
 
+    /// <summary>
+    /// Fetches `GET /v1/source-tiles/{id}` as raw JSON for the §17
+    /// `definition` read-back merge used by source-tile editing
+    /// (NF04-D04). Returns null on transport failure or non-2xx.
+    /// </summary>
+    public async Task<JsonElement?> GetSourceTileDetailAsync(string sourceTileId, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/v1/source-tiles/{sourceTileId}");
+        using var response = await SendWithAuthAsync(_httpClient, request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            Log($"[GetSourceTileDetailAsync] /v1/source-tiles/{sourceTileId} => {(int)response.StatusCode} {response.StatusCode} body={body}");
+            return null;
+        }
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        try
+        {
+            return JsonDocument.Parse(text).RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Read-only reflow dry-run (`POST /v1/source-tiles/{id}/reflow/preview`,
+    /// v1/14 §17, desktop#80). The endpoint runs the apply code path inside
+    /// a rolled-back transaction, so it is a direct API call — never an
+    /// outbox command. Returns the transport result; callers parse
+    /// `aggregate_meta` via `SourceReflowResultParser`.
+    /// </summary>
+    public async Task<CommandTransportResult> PreviewSourceTileReflowAsync(
+        string sourceTileId,
+        long expectedRevision,
+        object payload,
+        CancellationToken cancellationToken = default)
+    {
+        var envelope = SyncCommandEnvelope.Create(
+            payload,
+            Guid.NewGuid().ToString(),
+            DateTimeOffset.UtcNow.ToString("O"),
+            expectedRevision);
+        return await SendCommandAsync(
+            "POST",
+            $"/v1/source-tiles/{sourceTileId}/reflow/preview",
+            envelope.ToEnvelopeJson(),
+            cancellationToken);
+    }
+
     private async Task<T?> GetJsonAsync<T>(string path, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
@@ -374,6 +425,75 @@ public class CoreApiClient
             Items: items,
             RangeStart: projection.RangeStart,
             RangeEnd: projection.RangeEnd);
+    }
+
+    // Sync API v2 (v1/14 §6, core#558/#559). Status-carrying variants so
+    // the caller can distinguish HTTP 410 CURSOR_EXPIRED (resnapshot) from
+    // transient failures. `cursor` is the opaque server token — never
+    // decoded or constructed client-side.
+    public Task<ApiResult<SyncSnapshotResponse>> GetSyncSnapshotPageWithStatusAsync(
+        string? cursor, int limit = 1000, CancellationToken cancellationToken = default)
+    {
+        var query = $"?limit={limit}";
+        if (!string.IsNullOrEmpty(cursor))
+        {
+            query += $"&cursor={Uri.EscapeDataString(cursor)}";
+        }
+        return GetJsonWithStatusAsync<SyncSnapshotResponse>($"/v1/sync/snapshot{query}", cancellationToken);
+    }
+
+    public Task<ApiResult<SyncResponse>> GetSyncDeltaWithStatusAsync(
+        string? cursor, int limit = 1000, CancellationToken cancellationToken = default)
+    {
+        var query = $"?limit={limit}";
+        if (!string.IsNullOrEmpty(cursor))
+        {
+            query += $"&cursor={Uri.EscapeDataString(cursor)}";
+        }
+        return GetJsonWithStatusAsync<SyncResponse>($"/v1/sync{query}", cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a raw command envelope to a v1 command endpoint and returns
+    /// the transport-level result (status + body) for the offline command
+    /// outbox (NF04-D06). The body is sent verbatim — callers build the
+    /// `CommandEnvelope` JSON themselves so the persisted outbox row and
+    /// the wire payload can never diverge.
+    /// </summary>
+    public async Task<CommandTransportResult> SendCommandAsync(
+        string httpMethod, string path, string envelopeJson, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(httpMethod), path)
+        {
+            Content = new StringContent(envelopeJson, System.Text.Encoding.UTF8, "application/json"),
+        };
+        using var response = await SendWithAuthAsync(_httpClient, request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return new CommandTransportResult((int)response.StatusCode, body, response.IsSuccessStatusCode);
+    }
+
+    /// <summary>
+    /// Opens the SSE change-notification stream `GET /v1/sync/stream`
+    /// (v1/14 §6-6, core#559). Notification-only: `change` events carry
+    /// `{entityKind, entityId, changeKind}` plus the sync cursor as the
+    /// SSE `id` — never entity state. The caller pulls `GET /v1/sync`
+    /// for state. `lastEventId` resumes replay after that sync cursor.
+    /// The returned response must be disposed by the caller; the body is
+    /// a live `text/event-stream`.
+    /// </summary>
+    public async Task<HttpResponseMessage> OpenSyncStreamAsync(
+        string? lastEventId, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/v1/sync/stream");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        if (!string.IsNullOrEmpty(lastEventId))
+        {
+            // Last-Event-ID carries a sync cursor verbatim (v1/14 §6-6).
+            request.Headers.TryAddWithoutValidation("Last-Event-ID", lastEventId);
+        }
+
+        // The event client has an infinite timeout for long-lived streams.
+        return await SendWithAuthAsync(_eventClient ?? _httpClient, request, cancellationToken);
     }
 
     public IAsyncEnumerable<string> StreamStateEventsAsync(CancellationToken cancellationToken = default)

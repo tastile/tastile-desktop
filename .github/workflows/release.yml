@@ -21,36 +21,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  decrypt:
-    uses: ./.github/workflows/sops-decrypt.yml
-    with:
-      env: production
-    secrets:
-      aws_role_to_assume: ${{ secrets.AWS_OIDC_ROLE_PRODUCTION }}
-
   build-installer:
-    needs: decrypt
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows, x64]
     outputs:
       version: ${{ steps.version.outputs.version }}
       installer_name: ${{ steps.installer.outputs.installer_name }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Download decrypted .env artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: env-production
-          path: env-artifacts
-
-      - name: Stage .env for build
-        run: |
-          cp env-artifacts/.env.production ./.env.production 2>/dev/null || true
-          cp env-artifacts/.env.product ./.env.product 2>/dev/null || true
-          cp env-artifacts/.env.development ./.env.development 2>/dev/null || true
-          cp env-artifacts/.env.dev ./.env.dev 2>/dev/null || true
-          cp env-artifacts/.env.staging ./.env.staging 2>/dev/null || true
-          cp env-artifacts/.env ./.env 2>/dev/null || true
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -110,10 +87,20 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build-installer, decrypt]
-    runs-on: ubuntu-latest
+    needs: build-installer
+    runs-on: [self-hosted, linux, x64]
+    environment: production
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch release secrets from Infisical
+        uses: ./.github/actions/infisical-secrets
+        with:
+          domain: ${{ vars.INFISICAL_DOMAIN }}
+          project-slug: ${{ vars.INFISICAL_PROJECT_SLUG_PROD }}
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID_PROD }}
+          environment: prod
+          path: /tastile/desktop
 
       - name: Download installer artifact
         uses: actions/download-artifact@v8
@@ -121,18 +108,25 @@ jobs:
           name: desktop-installer
           path: dist/update
 
-      - name: Materialize manifest.json
+      # Canonical distribution channel (ADR-0025 / desktop#65): the GitHub
+      # Release is the source of truth for both the installer and the update
+      # manifest. The app polls
+      # https://github.com/<repo>/releases/latest/download/manifest.json,
+      # which always resolves to the newest release's manifest asset, so no
+      # separate "latest" pointer has to be maintained.
+      - name: Materialize release metadata
         env:
           VERSION: ${{ needs.build-installer.outputs.version }}
-          PUBLIC_BASE: ${{ secrets.DOWNLOAD_PUBLIC_BASE_URL }}
           NOTES: ${{ github.event.release.body }}
         run: |
+          set -euo pipefail
           INSTALLER_PATH="dist/update/tastile-desktop-${VERSION}-setup.exe"
           INSTALLER_SHA256=$(sha256sum "$INSTALLER_PATH" | awk '{print $1}')
-          DOWNLOAD_URL="${PUBLIC_BASE%/}/updates/desktop/tastile-desktop-${VERSION}-setup.exe"
+          ARTIFACT_KEY="releases/desktop/${VERSION}/tastile-desktop-${VERSION}-setup.exe"
+          GITHUB_DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/v${VERSION}/tastile-desktop-${VERSION}-setup.exe"
           jq -n \
             --arg version "$VERSION" \
-            --arg download_url "$DOWNLOAD_URL" \
+            --arg download_url "$GITHUB_DOWNLOAD_URL" \
             --arg sha256 "$INSTALLER_SHA256" \
             --arg notes "${NOTES:-Manual deploy}" \
             '{
@@ -141,120 +135,200 @@ jobs:
               sha256: $sha256,
               notes: $notes
             }' > dist/update/manifest.json
+          printf '%s\n' "$ARTIFACT_KEY" > dist/update/artifact-key
+          printf '%s\n' "$INSTALLER_SHA256" > dist/update/artifact-sha256
           cat dist/update/manifest.json
 
-      - name: Assume AWS role via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ secrets.OIDC_ROLE_ARN }}
-          aws-region: ${{ secrets.AWS_REGION }}
-
-      - name: Upload installer + manifest to transfer bucket
-        id: upload
-        env:
-          TRANSFER_BUCKET: ${{ secrets.TRANSFER_BUCKET }}
-          VERSION: ${{ needs.build-installer.outputs.version }}
+      # The Cloudflare R2 channel is an optional interim mirror for clients
+      # installed before the GitHub Releases cutover. It is skipped entirely
+      # when the R2 credentials are absent from Infisical, so R2 is no longer
+      # a required dependency of the release path.
+      - name: Check optional R2 mirror configuration
+        id: r2check
         run: |
-          aws s3 cp "dist/update/tastile-desktop-${VERSION}-setup.exe" \
-                   "s3://${TRANSFER_BUCKET}/desktop-builds/${VERSION}/tastile-desktop-${VERSION}-setup.exe"
-          aws s3 cp "dist/update/manifest.json" \
-                   "s3://${TRANSFER_BUCKET}/desktop-builds/${VERSION}/manifest.json"
-          PRESIGNED_EXE=$(aws s3 presign "s3://${TRANSFER_BUCKET}/desktop-builds/${VERSION}/tastile-desktop-${VERSION}-setup.exe" --expires-in 900)
-          PRESIGNED_MANIFEST=$(aws s3 presign "s3://${TRANSFER_BUCKET}/desktop-builds/${VERSION}/manifest.json" --expires-in 900)
-          echo "presigned_exe=${PRESIGNED_EXE}" >> "$GITHUB_OUTPUT"
-          echo "presigned_manifest=${PRESIGNED_MANIFEST}" >> "$GITHUB_OUTPUT"
-
-      - name: Publish via SSM to web host (nginx serves download.tastile.app)
-        env:
-          WEB_INSTANCE_ID: ${{ secrets.WEB_INSTANCE_ID }}
-          VERSION: ${{ needs.build-installer.outputs.version }}
-          PRESIGNED_EXE: ${{ steps.upload.outputs.presigned_exe }}
-          PRESIGNED_MANIFEST: ${{ steps.upload.outputs.presigned_manifest }}
-        run: |
-          PARAMETERS=$(jq -n \
-            --arg version "$VERSION" \
-            --arg exe "$PRESIGNED_EXE" \
-            --arg manifest "$PRESIGNED_MANIFEST" \
-            '{
-              commands: [
-                "set -euo pipefail",
-                ("VERSION=" + $version),
-                "DOWNLOAD_ROOT=/var/www/tastile-downloads/updates/desktop",
-                "sudo mkdir -p \"$DOWNLOAD_ROOT\"",
-                ("curl -fsSL " + ($exe | @sh) + " -o \"/tmp/tastile-desktop-$VERSION-setup.exe\""),
-                ("curl -fsSL " + ($manifest | @sh) + " -o /tmp/manifest.json"),
-                "sudo install -m 0644 \"/tmp/tastile-desktop-$VERSION-setup.exe\" \"$DOWNLOAD_ROOT/tastile-desktop-$VERSION-setup.exe\"",
-                "sudo install -m 0644 /tmp/manifest.json \"$DOWNLOAD_ROOT/manifest.json\"",
-                "sudo nginx -t",
-                "sudo systemctl reload nginx",
-                "curl -fsS -H Host:download.tastile.app http://127.0.0.1/updates/desktop/manifest.json"
-              ]
-            }')
-          COMMAND_ID=$(aws ssm send-command \
-            --instance-ids "$WEB_INSTANCE_ID" \
-            --document-name "AWS-RunShellScript" \
-            --parameters "$PARAMETERS" \
-            --output text --query "Command.CommandId")
-          echo "SSM command: ${COMMAND_ID}"
-          set +e
-          aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$WEB_INSTANCE_ID"
-          WAIT_STATUS=$?
-          set -e
-          aws ssm get-command-invocation \
-            --command-id "$COMMAND_ID" \
-            --instance-id "$WEB_INSTANCE_ID" \
-            --query '{Status:Status,ResponseCode:ResponseCode,StandardOutputContent:StandardOutputContent,StandardErrorContent:StandardErrorContent}' \
-            --output json
-          exit "$WAIT_STATUS"
-
-      - name: Verify public update manifest
-        env:
-          VERSION: ${{ needs.build-installer.outputs.version }}
-        run: |
-          PUBLIC_MANIFEST=$(curl -fsS https://download.tastile.app/updates/desktop/manifest.json)
-          echo "$PUBLIC_MANIFEST"
-          ACTUAL_VERSION=$(jq -r '.latest_version // .latest // empty' <<< "$PUBLIC_MANIFEST")
-          DOWNLOAD_URL=$(jq -r '.download_url // empty' <<< "$PUBLIC_MANIFEST")
-          EXPECTED_SHA256=$(jq -r '.sha256 // empty' <<< "$PUBLIC_MANIFEST")
-          if [ "$ACTUAL_VERSION" != "$VERSION" ]; then
-            echo "::error::Public desktop update manifest is ${ACTUAL_VERSION}, expected ${VERSION}"
-            exit 1
+          set -euo pipefail
+          enabled=false
+          if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] \
+            && [ -n "${CLOUDFLARE_R2_BUCKET:-}" ] \
+            && [ -n "${CLOUDFLARE_R2_ACCESS_KEY_ID:-}" ] \
+            && [ -n "${CLOUDFLARE_R2_SECRET_ACCESS_KEY:-}" ]; then
+            case "${DOWNLOAD_PUBLIC_BASE_URL:-}" in
+              https://*) enabled=true ;;
+              *) echo "DOWNLOAD_PUBLIC_BASE_URL is missing or not HTTPS; skipping R2 mirror" >&2 ;;
+            esac
+          else
+            echo "R2 credentials are not configured; skipping R2 mirror" >&2
           fi
-          if ! [[ "$DOWNLOAD_URL" =~ ^https:// ]]; then
-            echo "::error::Public desktop update manifest download_url must use HTTPS"
-            exit 1
-          fi
-          if ! [[ "$EXPECTED_SHA256" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Public desktop update manifest sha256 must be 64 hexadecimal characters"
-            exit 1
-          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
-          LOCAL_INSTALLER="dist/update/tastile-desktop-${VERSION}-setup.exe"
-          LOCAL_SHA256=$(sha256sum "$LOCAL_INSTALLER" | awk '{print $1}')
-          if [ "${EXPECTED_SHA256,,}" != "${LOCAL_SHA256,,}" ]; then
-            echo "::error::Public update manifest SHA-256 does not match the local release installer"
-            exit 1
-          fi
-
-          PUBLIC_INSTALLER=$(mktemp)
-          trap 'rm -f "$PUBLIC_INSTALLER"' EXIT
-          curl -fsSL "$DOWNLOAD_URL" -o "$PUBLIC_INSTALLER"
-          ACTUAL_SHA256=$(sha256sum "$PUBLIC_INSTALLER" | awk '{print $1}')
-          if [ "${ACTUAL_SHA256,,}" != "${LOCAL_SHA256,,}" ]; then
-            echo "::error::Public installer SHA-256 does not match the local release installer"
-            exit 1
-          fi
-
-      - name: Upload installer to GitHub Release
+      - name: Upload installer and manifest to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build-installer.outputs.version }}
           TAG_NAME: v${{ needs.build-installer.outputs.version }}
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "dist/update/tastile-desktop-${VERSION}-setup.exe" --clobber
+            gh release upload "$TAG_NAME" \
+              "dist/update/tastile-desktop-${VERSION}-setup.exe" \
+              "dist/update/manifest.json" \
+              --clobber
           else
             gh release create "$TAG_NAME" \
               "dist/update/tastile-desktop-${VERSION}-setup.exe" \
-              --title "$TAG_NAME" --generate-notes
+              "dist/update/manifest.json" \
+              --title "$TAG_NAME" --generate-notes --target "$GITHUB_SHA"
           fi
+
+      - name: Verify GitHub Release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build-installer.outputs.version }}
+          TAG_NAME: v${{ needs.build-installer.outputs.version }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_DIR=$(mktemp -d)
+          gh release download "$TAG_NAME" \
+            --pattern "tastile-desktop-${VERSION}-setup.exe" \
+            --dir "$DOWNLOAD_DIR" \
+            --clobber
+          DOWNLOADED="$DOWNLOAD_DIR/tastile-desktop-${VERSION}-setup.exe"
+          test -s "$DOWNLOADED"
+          EXPECTED_SHA256=$(cat dist/update/artifact-sha256)
+          ACTUAL_SHA256=$(sha256sum "$DOWNLOADED" | awk '{print $1}')
+          test "${ACTUAL_SHA256,,}" = "${EXPECTED_SHA256,,}"
+
+      - name: Verify GitHub Release manifest asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build-installer.outputs.version }}
+          TAG_NAME: v${{ needs.build-installer.outputs.version }}
+        run: |
+          set -euo pipefail
+          MANIFEST_DIR=$(mktemp -d)
+          gh release download "$TAG_NAME" \
+            --pattern "manifest.json" \
+            --dir "$MANIFEST_DIR" \
+            --clobber
+          RELEASED_MANIFEST="$MANIFEST_DIR/manifest.json"
+          test -s "$RELEASED_MANIFEST"
+          ACTUAL_VERSION=$(jq -r '.latest_version // empty' "$RELEASED_MANIFEST")
+          DOWNLOAD_URL=$(jq -r '.download_url // empty' "$RELEASED_MANIFEST")
+          EXPECTED_SHA256=$(jq -r '.sha256 // empty' "$RELEASED_MANIFEST")
+          test "$ACTUAL_VERSION" = "$VERSION"
+          test "$DOWNLOAD_URL" = "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/tastile-desktop-${VERSION}-setup.exe"
+          test "${EXPECTED_SHA256,,}" = "$(cat dist/update/artifact-sha256)"
+
+      # Optional interim mirror for pre-cutover clients that still poll the
+      # R2 stable manifest. Skipped when R2 is not configured.
+      - name: Materialize R2 mirror manifest
+        if: steps.r2check.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.build-installer.outputs.version }}
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          set -euo pipefail
+          ARTIFACT_KEY=$(cat dist/update/artifact-key)
+          DOWNLOAD_URL="${DOWNLOAD_PUBLIC_BASE_URL%/}/${ARTIFACT_KEY}"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg download_url "$DOWNLOAD_URL" \
+            --arg sha256 "$(cat dist/update/artifact-sha256)" \
+            --arg notes "${NOTES:-Manual deploy}" \
+            '{
+              latest_version: $version,
+              download_url: $download_url,
+              sha256: $sha256,
+              notes: $notes
+            }' > dist/update/r2-manifest.json
+          cat dist/update/r2-manifest.json
+
+      - name: Configure Cloudflare R2 endpoint
+        if: steps.r2check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          echo "R2_ENDPOINT=https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com" >> "$GITHUB_ENV"
+          echo "AWS_DEFAULT_REGION=auto" >> "$GITHUB_ENV"
+          echo "AWS_EC2_METADATA_DISABLED=true" >> "$GITHUB_ENV"
+
+      - name: Upload immutable versioned artifact to R2
+        if: steps.r2check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.build-installer.outputs.version }}"
+          R2_BUCKET="$CLOUDFLARE_R2_BUCKET"
+          PUBLIC_BASE="$DOWNLOAD_PUBLIC_BASE_URL"
+          INSTALLER_PATH="dist/update/tastile-desktop-${VERSION}-setup.exe"
+          ARTIFACT_KEY=$(cat dist/update/artifact-key)
+          CONTENT_DISPOSITION="attachment; filename=\"$(basename "$INSTALLER_PATH")\""
+          case "$DOWNLOAD_PUBLIC_BASE_URL" in https://*) : ;; *) echo "DOWNLOAD_PUBLIC_BASE_URL must use HTTPS" >&2; exit 2 ;; esac
+          export AWS_ACCESS_KEY_ID="$CLOUDFLARE_R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$CLOUDFLARE_R2_SECRET_ACCESS_KEY"
+          UPLOAD_ERROR=$(mktemp)
+          if aws s3api put-object \
+              --bucket "$R2_BUCKET" \
+              --key "$ARTIFACT_KEY" \
+              --body "$INSTALLER_PATH" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --if-none-match '*' \
+              --content-type application/vnd.microsoft.portable-executable \
+              --content-disposition "$CONTENT_DISPOSITION" \
+              --cache-control 'public,max-age=31536000,immutable' \
+              --no-cli-pager >/dev/null 2>"$UPLOAD_ERROR"; then
+            rm -f "$UPLOAD_ERROR"
+          else
+            if ! grep -Eiq '412|precondition|if-none-match' "$UPLOAD_ERROR"; then
+              cat "$UPLOAD_ERROR" >&2
+              exit 2
+            fi
+            EXPECTED_SHA256=$(sha256sum "$INSTALLER_PATH" | awk '{print $1}')
+            curl --fail --silent --show-error --location \
+              "${DOWNLOAD_PUBLIC_BASE_URL%/}/${ARTIFACT_KEY}" -o /tmp/existing-installer.exe
+            ACTUAL_SHA256=$(sha256sum /tmp/existing-installer.exe | awk '{print $1}')
+            test "${ACTUAL_SHA256,,}" = "${EXPECTED_SHA256,,}"
+            rm -f "$UPLOAD_ERROR"
+          fi
+
+      - name: Verify immutable artifact before changing stable pointer
+        if: steps.r2check.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.build-installer.outputs.version }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_URL="${DOWNLOAD_PUBLIC_BASE_URL%/}/$(cat dist/update/artifact-key)"
+          EXPECTED_SHA256=$(cat dist/update/artifact-sha256)
+          curl --fail --silent --show-error --location "$DOWNLOAD_URL" -o /tmp/public-installer.exe
+          ACTUAL_SHA256=$(sha256sum /tmp/public-installer.exe | awk '{print $1}')
+          test "${ACTUAL_SHA256,,}" = "${EXPECTED_SHA256,,}"
+
+      - name: Publish stable manifests last
+        if: steps.r2check.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.build-installer.outputs.version }}
+        run: |
+          set -euo pipefail
+          export AWS_ACCESS_KEY_ID="$CLOUDFLARE_R2_ACCESS_KEY_ID"
+          export AWS_SECRET_ACCESS_KEY="$CLOUDFLARE_R2_SECRET_ACCESS_KEY"
+          for MANIFEST_KEY in channels/stable/desktop.json updates/desktop/manifest.json; do
+            aws s3 cp dist/update/r2-manifest.json "s3://${CLOUDFLARE_R2_BUCKET}/${MANIFEST_KEY}" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --content-type application/json \
+              --cache-control 'public,max-age=60,must-revalidate' \
+              --only-show-errors
+          done
+
+      - name: Verify public stable manifest
+        if: steps.r2check.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.build-installer.outputs.version }}
+        run: |
+          set -euo pipefail
+          for MANIFEST_PATH in channels/stable/desktop.json updates/desktop/manifest.json; do
+            PUBLIC_MANIFEST=$(curl --fail --silent --show-error --location "${DOWNLOAD_PUBLIC_BASE_URL%/}/${MANIFEST_PATH}")
+            echo "$PUBLIC_MANIFEST"
+            ACTUAL_VERSION=$(jq -r '.latest_version // empty' <<< "$PUBLIC_MANIFEST")
+            DOWNLOAD_URL=$(jq -r '.download_url // empty' <<< "$PUBLIC_MANIFEST")
+            EXPECTED_SHA256=$(jq -r '.sha256 // empty' <<< "$PUBLIC_MANIFEST")
+            test "$ACTUAL_VERSION" = "$VERSION"
+            test "$DOWNLOAD_URL" = "${DOWNLOAD_PUBLIC_BASE_URL%/}/$(cat dist/update/artifact-key)"
+            test "${EXPECTED_SHA256,,}" = "$(cat dist/update/artifact-sha256)"
+          done

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -14,7 +15,6 @@ namespace TastileDesktop.Views;
 
 public sealed partial class CreateTileWindow : Window
 {
-    private const string CreateCanceledErrorCode = "__create_canceled__";
     private static readonly SolidColorBrush ManualAdjustHighlightBrush = new(Windows.UI.Color.FromArgb(255, 255, 193, 7));
     public static string DebugLogPath => Path.Combine(Path.GetTempPath(), "tastile-desktop.log");
 
@@ -32,8 +32,11 @@ public sealed partial class CreateTileWindow : Window
     private readonly CoreApiClient _api = new(
         getAccessToken: Services.AuthService.Instance.GetAccessTokenAsync,
         refreshTokens: Services.BetterAuthAuthService.Instance.RefreshAsync);
-    private readonly PromptToastDisplayService _promptToast = PromptToastDisplayService.Instance;
     private readonly string? _editTileId;
+    private readonly string? _editSourceTileId;
+    private JsonElement? _editSourceDetail;
+    private CreateTileDraft? _editBaseline;
+    private long _editSourceRevision;
     private CreateTileCatalog _catalog = new([], [], []);
     private readonly CreateTileFormState _state = new();
     private CreateTileWorkflowKind _workflowKind = CreateTileWorkflowKind.Task;
@@ -44,9 +47,23 @@ public sealed partial class CreateTileWindow : Window
     {
     }
 
+    /// <summary>
+    /// SourceTile (recurring definition) edit entry point — hydrates the
+    /// form from the §17 detail read-back and submits through
+    /// `PUT /v1/source-tiles/{id}` (desktop#80).
+    /// </summary>
+    public static CreateTileWindow ForSourceEdit(string sourceTileId)
+        => new(null, null, sourceTileId);
+
     public CreateTileWindow(string? editTileId, EditableTileView? editTile = null)
+        : this(editTileId, editTile, null)
+    {
+    }
+
+    private CreateTileWindow(string? editTileId, EditableTileView? editTile, string? sourceTileId)
     {
         _editTileId = editTileId;
+        _editSourceTileId = sourceTileId;
 
         try
         {
@@ -158,8 +175,18 @@ public sealed partial class CreateTileWindow : Window
                 }
             }
 
-            MountBody(_workflowKind);
-            ApplyDraftToBody();
+            if (_editSourceTileId is not null)
+            {
+                // Source edit hydrates asynchronously from the §17 detail
+                // read-back; the body mounts once state is populated.
+                ApplyWindowTextContract(isEditMode: true);
+                _ = InitializeSourceEditAsync();
+            }
+            else
+            {
+                MountBody(_workflowKind);
+                ApplyDraftToBody();
+            }
             _ = LoadCatalogAsync();
             Log("CreateTileWindow ctor end");
         }
@@ -168,6 +195,58 @@ public sealed partial class CreateTileWindow : Window
             System.Diagnostics.Debug.WriteLine($"[CreateTileWindow] CRASH: {ex}");
             Log($"CRASH in ctor: {ex}");
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Loads the SourceTile detail (local sync entity first, live API
+    /// fallback), hydrates the recurring form, and captures the baseline
+    /// draft used by the update path's dirty-field preservation
+    /// (desktop#80).
+    /// </summary>
+    private async Task InitializeSourceEditAsync()
+    {
+        try
+        {
+            var runtime = Services.OfflineCommandRuntime.Shared;
+            runtime.EnsureSyncStream();
+            var detail = await runtime.GetSourceTileDetailAsync(_editSourceTileId!)
+                .ConfigureAwait(true);
+            if (detail is null)
+            {
+                ShowError(Strings.Get("CreateTile_SourceReadbackMissing"));
+                return;
+            }
+            if (!CreateTileSourceHydrator.TryHydrateState(
+                    detail.Value, _state, out var hydrateError))
+            {
+                ShowError(Strings.Get(hydrateError ?? "CreateTile_SourceScheduleUnsupported"));
+                return;
+            }
+
+            _editSourceDetail = detail;
+            _titleEdited = !string.IsNullOrWhiteSpace(_state.Title);
+            _workflowKind = CreateTileWorkflowKind.Recurring;
+            WorkflowTabs.ActiveKind = _workflowKind;
+            MountBody(_workflowKind);
+            ApplyDraftToBody();
+            // WriteState normalizes body-owned fields (e.g. it clears
+            // TimeOfDayEnd for non-daily modes); the baseline must be the
+            // post-normalization draft so untouched inputs compare equal.
+            _activeBody?.WriteState(_state);
+            _editBaseline = _state.ToDraft();
+            _editSourceRevision = detail.Value.TryGetProperty("source", out var src) &&
+                src.TryGetProperty("revision", out var rev) && rev.TryGetInt64(out var revision)
+                    ? revision
+                    : 0;
+            DeleteButton.Visibility = Visibility.Visible;
+            ReflowButton.Content = Strings.Get("ReflowSource_Open");
+            ReflowButton.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            App.DebugLog($"[CreateTileWindow] source edit init failed: {ex.Message}");
+            ShowError(Strings.Get("CreateTile_SourceReadbackMissing"));
         }
     }
 
@@ -353,118 +432,168 @@ public sealed partial class CreateTileWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError(string.Format(Strings.Get("CreateTile_QuotaCheckException"), ex.Message));
-            return false;
+            // NF04-D04: quota is advisory — when the endpoint is
+            // unreachable (offline) the command is still queued and the
+            // server enforces the limit at acceptance time.
+            App.DebugLog($"[CreateTile] quota check failed (proceeding): {ex.Message}");
+            return true;
         }
     }
 
     private async void OnCreateClick(object sender, RoutedEventArgs e)
     {
+        // Source edit without a hydrated detail must not fall through to
+        // the create path — the form was never populated.
+        if (_editSourceTileId is not null && _editSourceDetail is null)
+        {
+            ShowError(Strings.Get("CreateTile_SourceReadbackMissing"));
+            return;
+        }
         if (!TryBuildRequest(out var request)) return;
-        var isEdit = !string.IsNullOrEmpty(_editTileId);
+        var isSourceEdit = _editSourceTileId is not null;
+        var isEdit = !string.IsNullOrEmpty(_editTileId) || isSourceEdit;
+
+        var isRecurring = string.Equals(
+            request.Objective?.ObjectiveMode, "recurring", StringComparison.OrdinalIgnoreCase);
+
+        // NF04-D04: recurring creation goes through /v1/source-tiles on
+        // the core side (kind=0 is rejected with 410 on POST /v1/tiles).
+        // Editing a recurring source goes through the §17 update path
+        // below; a recurring *tile* edit stays unsupported.
+        if (isRecurring && isEdit && !isSourceEdit)
+        {
+            ShowError(Strings.Get("CreateTile_RecurringUnsupported"));
+            return;
+        }
+        SourceTileCreatePayloadWire? sourcePayload = null;
+        if (isRecurring && !isEdit)
+        {
+            if (!CreateTileSourceMapper.TryBuildPayload(
+                    _state, DateTimeOffset.Now, out sourcePayload, out var errorKey))
+            {
+                ShowError(Strings.Get(errorKey ?? "CreateTile_RecurringUnsupported"));
+                return;
+            }
+        }
+
         if (!isEdit && !await EnsureTileQuotaAvailableAsync()) return;
         try
         {
-            var result = isEdit
-                ? await _api.UpdateTileAsync(_editTileId!, request)
-                : await TryCreateWithConflictResolutionAsync(request);
-            if (result == null)
+            // NF04-D04: all mutations go through the persistent command
+            // outbox — queued offline, conflicts surfaced in the
+            // Execute window's pending-operations list.
+            var commands = Services.OfflineCommandRuntime.Shared.Commands;
+            Services.CommandSubmitResult result;
+            if (isSourceEdit)
             {
-                ShowError(Strings.Get("CreateTile_NoResponse"));
+                // §17 full-replacement update: unedited schedule members
+                // are preserved from the detail read-back via the
+                // hydration baseline (desktop#80).
+                if (_editSourceDetail is null)
+                {
+                    ShowError(Strings.Get("CreateTile_SourceReadbackMissing"));
+                    return;
+                }
+                if (!CreateTileSourceMapper.TryBuildUpdatePayload(
+                        _state, DateTimeOffset.Now, _editSourceDetail.Value, _editBaseline,
+                        out var updatePayload, out var expectedRevision,
+                        out var updateSourceId, out var updateError))
+                {
+                    ShowError(Strings.Get(updateError ?? "CreateTile_SourceReadbackMissing"));
+                    return;
+                }
+                result = await commands.UpdateSourceTileAsync(
+                    updateSourceId!, expectedRevision, updatePayload!);
+            }
+            else if (isRecurring)
+            {
+                result = await commands.CreateSourceTileAsync(sourcePayload!);
+            }
+            else if (isEdit)
+            {
+                // UpdateTilePayload only carries tile fields; the legacy
+                // temporal/objective sections have no v1 counterpart yet
+                // (schedule editing is a follow-up slice).
+                result = await commands.UpdateTileAsync(
+                    _editTileId!,
+                    title: request.Title,
+                    description: request.NextAction);
+            }
+            else
+            {
+                var split = CreateTileParityResolver.SplitProjectAndTags(
+                    request.Annotation?.Labels ?? new List<string>());
+                result = await commands.CreateTileAsync(
+                    request.Title,
+                    description: request.NextAction,
+                    tags: split.Tags.Count > 0 ? split.Tags : null,
+                    notes: request.DoneDefinition);
+                // split.Project is a display name, not a subject UUID —
+                // meta_min.project_id cannot be populated from it.
+            }
+
+            if (!result.Accepted)
+            {
+                ShowError(result.Message ?? Strings.Get(isEdit ? "CreateTile_UpdateFailed" : "CreateTile_CreateFailed"));
                 return;
             }
-            if (!result.Ok && string.Equals(result.Error, CreateCanceledErrorCode, StringComparison.Ordinal))
-            {
-                return;
-            }
-            if (!result.Ok)
-            {
-                ShowError(result.Error ?? Strings.Get(isEdit ? "CreateTile_UpdateFailed" : "CreateTile_CreateFailed"));
-                return;
-            }
-            // Server-side recalculation handles the post-update state; no local tick needed.
+
+            var runtime = Services.OfflineCommandRuntime.Shared;
+            runtime.EnsureSyncStream();
+            _ = runtime.Commands.FlushAsync();
             Close();
         }
         catch (Exception ex)
         {
-            var prefix = _editTileId is null
+            var prefix = _editTileId is null && _editSourceTileId is null
                 ? string.Format(Strings.Get("CreateTile_CreateFailedWithMessage"), ex.Message)
                 : string.Format(Strings.Get("CreateTile_UpdateFailedWithMessage"), ex.Message);
             ShowError(prefix);
         }
     }
 
-    private async Task<CommandResponse?> TryCreateWithConflictResolutionAsync(CreateTileRequest request)
+    /// <summary>
+    /// Opens the reflow dialog for the source being edited (desktop#80).
+    /// The dialog previews via the read-only endpoint and applies through
+    /// the outbox with the revision observed at hydration time — a stale
+    /// revision surfaces as a 409 conflict inside the dialog.
+    /// </summary>
+    private void OnReflowClick(object sender, RoutedEventArgs e)
     {
-        var result = await _api.CreateTileAsync(request);
-        if (result?.Prompt?.Kind != "create_conflict")
+        if (_editSourceTileId is null || _editSourceDetail is null)
         {
-            return result;
+            return;
         }
-
-        var choice = await ShowConflictResolutionToastAsync(result.Prompt);
-        if (string.IsNullOrWhiteSpace(choice) || string.Equals(choice, "cancel_create", StringComparison.OrdinalIgnoreCase))
+        var reflowWindow = new ReflowSourceWindow(
+            _editSourceTileId, _editSourceRevision, _state.Title);
+        reflowWindow.Closed += (_, _) =>
         {
-            _promptToast.Hide();
-            return new CommandResponse(false, [], null, result.Prompt, CreateCanceledErrorCode);
-        }
-        if (string.Equals(choice, "manual_adjust", StringComparison.OrdinalIgnoreCase))
-        {
-            var guidance = CreateTileParityResolver.GetManualAdjustGuidance(request, IsJapanese());
-            ApplyManualAdjustGuidance(guidance);
-            return new CommandResponse(false, [], null, result.Prompt, guidance.Message);
-        }
-        var retried = request with { ConflictResolution = choice };
-        return await _api.CreateTileAsync(retried);
-    }
-
-    private async Task<string?> ShowConflictResolutionToastAsync(CreateConflictPrompt prompt)
-    {
-        var toastPrompt = CreateTileParityResolver.BuildCreateConflictToastPrompt(prompt, IsJapanese());
-        var completion = new TaskCompletionSource<string?>();
-
-        _promptToast.ShowPrompt(
-            toastPrompt,
-            maxActions: Math.Clamp(toastPrompt.Actions.Count, 1, 5),
-            async (actionId, _) =>
-            {
-                _promptToast.Hide();
-                completion.TrySetResult(actionId);
-                await Task.CompletedTask;
-            });
-
-        return await completion.Task;
-    }
-
-    private void ApplyManualAdjustGuidance(CreateTileManualAdjustGuidance guidance)
-    {
-        if (_workflowKind != CreateTileWorkflowKind.Event && _workflowKind != CreateTileWorkflowKind.Task)
-        {
-            _workflowKind = CreateTileWorkflowKind.Task;
-            WorkflowTabs.ActiveKind = _workflowKind;
-            MountBody(_workflowKind);
-        }
-        if (_activeBody is not EventBody and not TaskBody) return;
-
-        _state.UseStartAt = guidance.FocusStart || _state.UseStartAt;
-        _state.UseEndAt = guidance.FocusEnd || _state.UseEndAt;
-        _activeBody.ApplyState(_state);
-        ShowError(guidance.Message);
+            var runtime = Services.OfflineCommandRuntime.Shared;
+            runtime.EnsureSyncStream();
+            _ = runtime.Commands.FlushAsync();
+        };
+        reflowWindow.Activate();
     }
 
     private async void OnDeleteClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_editTileId)) return;
+        if (string.IsNullOrEmpty(_editTileId) && _editSourceTileId is null) return;
         try
         {
-            var result = await _api.DeleteTileAsync(_editTileId);
-            if (result?.Ok == true)
+            // NF04-D04: delete maps to archive through the outbox; for a
+            // SourceTile the source-level cancel command is the
+            // counterpart (reason=0 USER, desktop#80).
+            var result = _editSourceTileId is not null
+                ? await Services.OfflineCommandRuntime.Shared.Commands
+                    .CancelSourceTileAsync(_editSourceTileId)
+                : await Services.OfflineCommandRuntime.Shared.Commands.ArchiveTileAsync(_editTileId!);
+            if (result.Accepted)
             {
                 Close();
             }
             else
             {
-                ShowError(Strings.Get("CreateTile_DeleteFailed"));
+                ShowError(result.Message ?? Strings.Get("CreateTile_DeleteFailed"));
             }
         }
         catch (Exception ex)

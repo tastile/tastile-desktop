@@ -4,8 +4,14 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 # Tastile Desktop
 
+## Environment and secrets
+
+- Infisical is the only source of secret values. Local builds and remote workflows select the same project/environment and `/tastile/desktop` path.
+- Run local commands with Infisical CLI after interactive login. Do not read secret values from `.env` or machine-specific files.
+- Release workflows fetch scoped publishing secrets through GitHub OIDC. Platform copies exist only as deployment/runtime replicas synchronized from Infisical.
+
 Windows native client for Tastile execution control system. Connects to the
-AWS-hosted `tastile-core` API with native BetterAuth email/password sign-in;
+`tastile-core` API with native BetterAuth email/password sign-in;
 no local daemon process.
 
 ## Tech Stack
@@ -18,12 +24,14 @@ no local daemon process.
 ## Architecture
 
 ```
-TastileDesktop/                                AWS remote API
-├── App.xaml.cs                               ──HTTPS + Bearer JWT──▶  beta.tastile.app  ─▶  tastile-core
+TastileDesktop/                                tastile-core API
+├── App.xaml.cs                               ──HTTPS + Bearer token─▶  api.tastile.app (prod) / staging-api.tastile.app ─▶  tastile-core
 ├── Services/                                                                       (no local daemon)
 │   ├── CoreApiClient.cs            # Bearer + 401-refresh-retry HTTPS client
 │   ├── BetterAuthAuthService.cs    # Native BetterAuth session + refresh + signout
-│   ├── BetterAuthHttpClient.cs     # BetterAuth HTTP endpoints + API-token bridge
+│   ├── BetterAuthHttpClient.cs     # BetterAuth HTTP endpoints + /api/mobile/api-token bridge + /api/cli/token
+│   ├── Pkce.cs                     # RFC 7636 verifier/challenge/state + /cli/authorize URL (NF04-D01)
+│   ├── LoopbackCallbackListener.cs # 127.0.0.1:<port>/callback receiver for the PKCE redirect
 │   ├── SecureTokenStore.cs         # DPAPI-protected credentials
 │   ├── EventDrivenPoller.cs        # User-action / focus / idle refresh (no wall-clock tick)
 │   ├── AuthService.cs              # Facade over BetterAuthAuthService
@@ -33,7 +41,7 @@ TastileDesktop/                                AWS remote API
 │   ├── SettingsService.cs          # JSON settings persistence (%APPDATA%/Tastile)
 │   └── TrayIconService.cs          # System tray icon + context menu
 ├── Models/
-│   ├── ApiModels.cs                # AWS API DTOs
+│   ├── ApiModels.cs                # Core API DTOs
 │   └── AuthSession.cs              # session_token / api_token / user_id / email / expires_at
 ├── ViewModels/
 │   ├── MainViewModel.cs            # Main window state + commands
@@ -48,18 +56,25 @@ Sibling support dirs under `src/TastileDesktop/`: `Controls/`, `Converters/`,
 `Helpers/`, `Styles/`, `Properties/`, `Assets/`. `ProtocolHandler.cs` lives at
 the project root and handles `tastile://` URL activation.
 
-`AppUpdateService` + `AppUpdateServiceTests` add a hosted-manifest update
-pipeline (see `scripts/publish-update-manifest.ps1` and
-`.github/workflows/release.yml`); this is the only piece of state the desktop
-owns outside the API.
+`AppUpdateService` + `AppUpdateServiceTests` implement the hosted update
+pipeline whose canonical feed is the `manifest.json` asset on the latest
+GitHub Release (see `docs/r2-distribution.md` and
+`.github/workflows/release.yml`); Cloudflare R2 remains only as an optional
+interim mirror for pre-cutover clients. This is the only piece of state the
+desktop owns outside the API.
 
 ## Connection Model
 
-- **Auth**: BetterAuth native email/password flow. Session/API tokens are saved
+- **Auth**: two flows share `BetterAuthAuthService` (see `AuthSession.Flow`):
+  BetterAuth native email/password (session via `/api/auth/*`, scoped Core
+  API token minted via `/api/mobile/api-token`), and NF04-D01 system-browser
+  Authorization Code + PKCE (`client_id=tastile-desktop`, loopback
+  `/callback`, scoped Core API token via `/api/cli/token`; contract:
+  tastile-web `docs/auth/desktop-auth-contract.md`). Session/API tokens are saved
   via DPAPI in `%LOCALAPPDATA%\Tastile\Auth\credentials.bin`.
-  `CoreApiClient` adds the BetterAuth session token as Bearer and retries once
-  on 401 after validating the session.
-- **API base URL**: `TASTILE_API_BASE_URL` (default `https://beta.tastile.app`).
+  `CoreApiClient` adds the session bearer (web session token for password
+  flow, Core API token for PKCE) and retries once on 401 after validating.
+- **API base URL**: `TASTILE_API_BASE_URL` (no default; must be supplied by the installer or environment — staging: `https://staging-api.tastile.app`, production: `https://api.tastile.app`).
   For local dev, set `TASTILE_API_BASE_URL=http://127.0.0.1:3140`.
 - **Web auth base URL**: `TASTILE_WEB_BASE_URL` (see `AppSettings`). Social
   sign-in is intentionally not exposed until an installed-app handoff can
@@ -103,7 +118,7 @@ Idle phase:
 # skill expects.
 .\scripts\check.ps1
 
-# Unit tests only (no desktop build — useful without a sibling tastile-core):
+# Unit tests only (skip both desktop builds for faster feedback):
 .\scripts\check.ps1 -SkipDesktopBuild
 
 # Run a single xUnit test class / case:
@@ -113,7 +128,7 @@ dotnet test tests/TastileDesktop.Tests/TastileDesktop.Tests.csproj \
 # Build a single RID (packaging/runtime parity with the installer):
 dotnet build src/TastileDesktop/TastileDesktop.csproj -r win-x64
 
-# Run unpackaged against prod API (default beta.tastile.app):
+# Run unpackaged against an explicit API base URL (no default):
 dotnet run --project src/TastileDesktop
 
 # Run against the local tastile-core daemon during development:
@@ -145,7 +160,7 @@ before the desktop build and the `TimelineWindow` connector wiring check.
 | `%TEMP%\tastile-update-*.exe` | Downloaded installer (release upgrades) |
 
 No SQLite database, no event log, no tile cache. The desktop is a thin
-presentation layer over the AWS API.
+presentation layer over the tastile-core API.
 
 ## Settings
 Stored in `%APPDATA%/Tastile/settings.json`:

@@ -44,7 +44,10 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <sections:PanelErrorBanner x:Name="ErrorBanner" Visibility="Collapsed" />
-                <Button x:Name="DeleteButton" Grid.Column="1" MinWidth="80" Content="Delete" Click="OnDeleteClick" Visibility="Collapsed" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="ReflowButton" MinWidth="80" Click="OnReflowClick" Visibility="Collapsed" />
+                    <Button x:Name="DeleteButton" MinWidth="80" Content="Delete" Click="OnDeleteClick" Visibility="Collapsed" />
+                </StackPanel>
             </Grid>
         </Border>
     </Grid>

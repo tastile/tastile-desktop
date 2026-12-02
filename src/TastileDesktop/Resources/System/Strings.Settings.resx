@@ -96,7 +96,7 @@
   <data name="Settings_PositionBottom" xml:space="preserve"><value>Bottom</value></data>
   <data name="Settings_PositionTop" xml:space="preserve"><value>Top</value></data>
   <data name="Settings_Profile" xml:space="preserve"><value>Profile</value></data>
-  <data name="Settings_ProfileAwsRemote" xml:space="preserve"><value>AWS remote (beta.tastile.app)</value></data>
+  <data name="Settings_ProfileCloud" xml:space="preserve"><value>Tastile Cloud</value></data>
   <data name="Settings_PromptEdgeOverlay" xml:space="preserve"><value>Prompt edge overlay</value></data>
   <data name="Settings_PromptEdgeOverlayHelp" xml:space="preserve"><value>Show a thin accent border around each display when a new prompt appears</value></data>
   <data name="Settings_PromptToastDisplay" xml:space="preserve"><value>Prompt toast display</value></data>

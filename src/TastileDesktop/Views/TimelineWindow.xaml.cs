@@ -427,7 +427,26 @@ public sealed partial class TimelineWindow : Window
 
         try
         {
-            var freshTile = await _api.GetEditableTileByIdAsync(tileId);
+            Services.OfflineCommandRuntime.Shared.EnsureSyncStream();
+
+            // NF04-D04: recurring occurrences are placements of a
+            // SourceTile — editing them edits the source definition
+            // through /v1/source-tiles, not the single tile.
+            var sourceTileId = Services.OfflineCommandRuntime.Shared
+                .TryGetSourceTileIdForTileOrPlacement(tileId);
+            if (sourceTileId is not null)
+            {
+                var sourceWindow = CreateTileWindow.ForSourceEdit(sourceTileId);
+                sourceWindow.Closed += (_, _) => _ = ViewModel.RefreshAsync(forcePublish: true);
+                FloatingWindowHelper.CenterOnQuickPanelDisplay(sourceWindow, _settings.Current);
+                sourceWindow.Activate();
+                return;
+            }
+
+            // Seed the edit form from the local read model —
+            // the legacy /v1/tiles/{id}/editable endpoint only returns a
+            // boolean on v1, and offline editing must not hit the network.
+            var freshTile = Services.OfflineCommandRuntime.Shared.GetEditableTile(tileId);
             if (freshTile == null)
             {
                 return;
@@ -467,7 +486,8 @@ public sealed partial class TimelineWindow : Window
                         actionId,
                         stopAt,
                         fallbackTileId: tileId,
-                        defaultBreakMinutes: _settings.Current.DefaultBreakMinutes);
+                        defaultBreakMinutes: _settings.Current.DefaultBreakMinutes,
+                        commands: Services.OfflineCommandRuntime.Shared.Commands);
                     if (!dispatch.IsResolved)
                     {
                         App.DebugLog($"[TimelineWindow] Unknown prompt action: {actionId}");

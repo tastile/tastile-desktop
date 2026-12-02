@@ -22,7 +22,25 @@ public record TileView(
     [property: JsonPropertyName("interruption")] InterruptionConditions? Interruption,
     [property: JsonPropertyName("automation")] AutomationConditions? Automation,
     [property: JsonPropertyName("recurrence")] RecurrenceInfo? Recurrence,
-    [property: JsonPropertyName("objective")] ObjectiveInfo? Objective
+    [property: JsonPropertyName("objective")] ObjectiveInfo? Objective,
+    // `source` is populated iff the row is a SourceTile (kind=SOURCE);
+    // `id` then equals the source_tile_id used by /v1/source-tiles (v1 §read).
+    [property: JsonPropertyName("source")] SourceTileSummaryView? Source = null
+);
+
+/// <summary>Wire `SourceTileSummary` projected into `TileListView.source`.</summary>
+public record SourceTileSummaryView(
+    [property: JsonPropertyName("source_state")] int SourceState,
+    [property: JsonPropertyName("generation_kind")] int GenerationKind,
+    [property: JsonPropertyName("split_kind")] int SplitKind,
+    [property: JsonPropertyName("priority")] int Priority,
+    [property: JsonPropertyName("required_duration_ms")] long RequiredDurationMs,
+    [property: JsonPropertyName("window_start_offset_ms")] long WindowStartOffsetMs,
+    [property: JsonPropertyName("window_end_offset_ms")] long WindowEndOffsetMs,
+    [property: JsonPropertyName("weekday_mask")] int? WeekdayMask,
+    [property: JsonPropertyName("external_id")] string? ExternalId,
+    [property: JsonPropertyName("color")] string? Color,
+    [property: JsonPropertyName("icon")] string? Icon
 );
 
 public record ObjectiveInfo(
@@ -159,7 +177,12 @@ public record PromptActionView(
 public record TimelineTodayResponse(
     [property: JsonPropertyName("items")] List<TimelineItemView> Items,
     [property: JsonPropertyName("range_start")] string? RangeStart = null,
-    [property: JsonPropertyName("range_end")] string? RangeEnd = null
+    [property: JsonPropertyName("range_end")] string? RangeEnd = null,
+    // Local-read-model markers (desktop NF04-D02). The server never emits
+    // these; they are only set when the timeline is projected from the
+    // offline SQLite read model so the UI can mark data as stale.
+    [property: JsonPropertyName("local_snapshot")] bool LocalSnapshot = false,
+    [property: JsonPropertyName("data_as_of")] string? DataAsOf = null
 );
 
 public record TimelineItemView(

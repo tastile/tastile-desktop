@@ -15,6 +15,7 @@ version: 2
 updates:
   - package-ecosystem: "nuget"
     directory: "/"
+    target-branch: "release-0-7-0"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -42,6 +43,7 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "release-0-7-0"
     schedule:
       interval: "weekly"
       day: "monday"

@@ -26,7 +26,7 @@ for high-impact issues.
 ## Security Scope
 
 This client is a thin shell over a user-provided `tastile-core` instance.
-Auth boundaries (Cognito, session tokens) are configured at the
+Auth boundaries (Better Auth, session tokens) are configured at the
 `tastile-core` instance; security issues in this repo are limited to:
 
 * The WinUI 3 / WebView2 surface (DOM XSS, content-injection)
@@ -38,5 +38,5 @@ Releases are signed with a hardware token controlled by the release team
 out-of-band; clones must either use their own certificate or run unsigned
 (Windows SmartScreen will warn).
 
-The hosted demo at `*.demo.tastile.app` runs in an isolated AWS account
+The hosted demo at `*.demo.tastile.app` runs in an isolated environment
 with rate limits and a kill-switch.

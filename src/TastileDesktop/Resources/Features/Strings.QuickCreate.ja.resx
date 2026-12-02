@@ -84,6 +84,9 @@
   <data name="CreateTile_ErrorPrefix" xml:space="preserve"><value>エラー: {0}</value></data>
   <data name="CreateTile_NoResponse" xml:space="preserve"><value>Daemon から応答がありません。</value></data>
   <data name="CreateTile_ProjectCreateNew" xml:space="preserve"><value>新規作成: {0}</value></data>
+  <data name="CreateTile_RecurringUnsupported" xml:space="preserve"><value>繰り返しタイルはデスクトップではまだサポートされていません。単発タイルを作成してください。</value></data>
+  <data name="CreateTile_SourceReadbackMissing" xml:space="preserve"><value>繰り返しタイルの定義を読み込めませんでした。もう一度お試しください。</value></data>
+  <data name="CreateTile_SourceScheduleUnsupported" xml:space="preserve"><value>このタイルはデスクトップで編集できないスケジュール形式です。Web アプリから編集してください。</value></data>
   <data name="CreateTile_QuotaCheckException" xml:space="preserve"><value>タイル上限の確認に失敗しました: {0}</value></data>
   <data name="CreateTile_QuotaCheckFailed" xml:space="preserve"><value>タイル上限を確認できませんでした。</value></data>
   <data name="CreateTile_QuotaLimitReached" xml:space="preserve"><value>無料プランの上限（100タイル）に達しました。不要なタイルを整理するか、プランをアップグレードしてください。</value></data>
@@ -92,6 +95,7 @@
   <data name="CreateTile_UpdateFailed" xml:space="preserve"><value>タイルの更新に失敗しました。</value></data>
   <data name="CreateTile_UpdateFailedWithMessage" xml:space="preserve"><value>タイルの更新に失敗しました: {0}</value></data>
   <data name="CreateTile_ValidationDurationRequired" xml:space="preserve"><value>開始または終了を指定した場合は所要時間が必要です。</value></data>
+  <data name="CreateTile_ValidationMemoDescriptionConflict" xml:space="preserve"><value>説明とメモを同時に保存できません。どちらか一方を空にしてください。</value></data>
   <data name="CreateTile_ValidationRecurrenceEndAfterStart" xml:space="preserve"><value>定期実行の終了時刻は開始時刻より後にしてください。</value></data>
   <data name="CreateTile_ValidationRecurrenceIntervalMin" xml:space="preserve"><value>定期実行の間隔は 1 以上にしてください。</value></data>
   <data name="CreateTile_ValidationStartEndOrder" xml:space="preserve"><value>日時の前後関係を確認してください。</value></data>
@@ -195,4 +199,21 @@
   <data name="CreateTileHeader_TitleInput.PlaceholderText" xml:space="preserve"><value>タイトルを追加</value></data>
   <data name="ProjectColorRow_ProjectInput.PlaceholderText" xml:space="preserve"><value>プロジェクト名</value></data>
   <data name="ProjectColorRow_TagInput.PlaceholderText" xml:space="preserve"><value>タグ名</value></data>
+  <data name="ReflowSource_Title" xml:space="preserve"><value>繰り返しタイルの再配置</value></data>
+  <data name="ReflowSource_Hint" xml:space="preserve"><value>選択した期間と重なる occurrence の配置を再計算します。プレビューで結果を確認してから適用できます。</value></data>
+  <data name="ReflowSource_RangeStart" xml:space="preserve"><value>開始日</value></data>
+  <data name="ReflowSource_RangeEnd" xml:space="preserve"><value>終了日（当日を含む）</value></data>
+  <data name="ReflowSource_Preview" xml:space="preserve"><value>プレビュー</value></data>
+  <data name="ReflowSource_Apply" xml:space="preserve"><value>再配置を適用</value></data>
+  <data name="ReflowSource_Open" xml:space="preserve"><value>再配置…</value></data>
+  <data name="ReflowSource_Summary" xml:space="preserve"><value>{0} 件の occurrence → {1} 件の placement、{2} 件が未配置</value></data>
+  <data name="ReflowSource_UnplacedLine" xml:space="preserve"><value>{0}: {1}（必要 {2} 分 / 利用可能 {3} 分）</value></data>
+  <data name="ReflowSource_ReasonInsufficientCapacity" xml:space="preserve"><value>容量不足</value></data>
+  <data name="ReflowSource_ReasonLimitConflict" xml:space="preserve"><value>他の制約と競合</value></data>
+  <data name="ReflowSource_ReasonPriorityTieConflict" xml:space="preserve"><value>同一優先度で競合に敗北</value></data>
+  <data name="ReflowSource_ReasonUnknown" xml:space="preserve"><value>不明な理由</value></data>
+  <data name="ReflowSource_Conflict" xml:space="preserve"><value>読み込み後にタイルが変更されました。ウィンドウを閉じて開き直してください。</value></data>
+  <data name="ReflowSource_RangeInvalid" xml:space="preserve"><value>終了日は開始日より後にしてください。</value></data>
+  <data name="ReflowSource_Failed" xml:space="preserve"><value>再配置に失敗しました。もう一度お試しください。</value></data>
+  <data name="ReflowSource_EmptyResponse" xml:space="preserve"><value>サーバーからの再配置結果を読み取れませんでした。</value></data>
 </root>
