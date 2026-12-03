@@ -48,13 +48,16 @@ public sealed class LocalExecutionProjectorTests : IDisposable
     [Fact]
     public void GetLiveExecution_PrefersActive_ThenPaused_ThenNewest()
     {
+        var now = DateTimeOffset.UtcNow;
         Seed(
             Entity(SyncEntityKind.Execution, "e-paused",
                 """{"id":"e-paused","tile_id":"t1","state":1,"updated_at":"2026-11-24T10:00:00Z"}"""),
             Entity(SyncEntityKind.Execution, "e-done",
                 """{"id":"e-done","tile_id":"t2","state":2,"updated_at":"2026-11-24T11:00:00Z"}"""),
             Entity(SyncEntityKind.Execution, "e-active",
-                """{"id":"e-active","tile_id":"t3","placement_id":"p3","state":0,"revision":4,"updated_at":"2026-11-24T09:00:00Z"}"""));
+                """{"id":"e-active","tile_id":"t3","placement_id":"p3","state":0,"revision":4,"updated_at":"2026-11-24T09:00:00Z"}"""),
+            Entity(SyncEntityKind.Placement, "p3",
+                $$"""{"id":"p3","tile_id":"t3","close":false,"span_start":"{{now.AddHours(-1):O}}","span_end":"{{now.AddHours(1):O}}"}"""));
 
         var live = _projector.GetLiveExecution();
 
@@ -64,6 +67,29 @@ public sealed class LocalExecutionProjectorTests : IDisposable
         Assert.True(live.IsLive);
         Assert.Equal("active", live.StateLabel);
         Assert.Equal(4, live.Revision);
+    }
+
+    [Fact]
+    public void GetLiveExecution_PrefersRecentlyUpdatedPaused_OverStaleActive()
+    {
+        // desktop#94: with stale ACTIVE leftovers (core#669) a paused
+        // execution whose span already ended must still win — it is the
+        // execution the user most recently interacted with.
+        var now = DateTimeOffset.UtcNow;
+        var endedStart = now.AddHours(-3);
+        var endedEnd = now.AddHours(-2);
+        Seed(
+            Entity(SyncEntityKind.Execution, "e-stale-active",
+                $$"""{"id":"e-stale-active","state":0,"updated_at":"{{endedStart:O}}"}"""),
+            Entity(SyncEntityKind.Execution, "e-paused",
+                $$"""{"id":"e-paused","placement_id":"p-ended","state":1,"updated_at":"{{endedEnd.AddMinutes(30):O}}"}"""),
+            Entity(SyncEntityKind.Placement, "p-ended",
+                $$"""{"id":"p-ended","close":false,"span_start":"{{endedStart:O}}","span_end":"{{endedEnd:O}}"}"""));
+
+        var live = _projector.GetLiveExecution();
+
+        Assert.NotNull(live);
+        Assert.Equal("e-paused", live.ExecutionId);
     }
 
     [Fact]
