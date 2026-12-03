@@ -134,29 +134,16 @@ public sealed class CoreApiClientTests
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
-                {
-                  "view": "year",
-                  "range_start": "2026-01-01T00:00:00Z",
-                  "range_end": "2027-01-01T00:00:00Z",
-                  "grid_start": "2026-01-01T00:00:00Z",
-                  "grid_end": "2027-01-01T00:00:00Z",
-                  "blocks": [
-                    {
-                      "tile_id": "tile-1",
-                      "title": "Planning",
-                      "start_at": "2026-04-08T01:00:00Z",
-                      "end_at": "2026-04-08T02:00:00Z",
-                      "semantic_role": "work",
-                      "all_day": false,
-                      "ownership": "tastile_owned",
-                      "editable": true,
-                      "source_label": "tastile"
-                    }
-                  ],
-                  "all_day_spans": [],
-                  "overflow_counters": {},
-                  "month_summaries": []
-                }
+                [
+                  {
+                    "placement_id": "p-1",
+                    "tile_id": "tile-1",
+                    "content": { "title": "Planning", "description": null },
+                    "role": 0,
+                    "span": { "start": "2026-04-08T01:00:00Z", "end": "2026-04-08T02:00:00Z" },
+                    "resolution": { "state": 0 }
+                  }
+                ]
                 """),
             };
         }))
@@ -174,42 +161,52 @@ public sealed class CoreApiClientTests
         Assert.Equal("/v1/calendar/year?anchor=2026-04-08T00%3A00%3A00.0000000Z&tz_offset=32400", capturedPathAndQuery);
         Assert.Single(timeline!.Items);
         Assert.Equal("tile-1", timeline.Items[0].TileId);
+        Assert.Equal("Planning", timeline.Items[0].Title);
+        Assert.Equal("scheduled", timeline.Items[0].Kind);
+        Assert.Equal(60, timeline.Items[0].DurationMin);
     }
 
     [Fact]
-    public async Task GetTimelineForViewportAsync_WeekView_ExcludesAllDaySpans()
+    public async Task GetTimelineForViewportAsync_MapsResolutionState_ToKind()
     {
         var client = new CoreApiClient(new HttpClient(new StubHandler(_ =>
             new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("""
-                {
-                  "view": "week",
-                  "range_start": "2026-04-06T00:00:00Z",
-                  "range_end": "2026-04-13T00:00:00Z",
-                  "grid_start": "2026-04-06T00:00:00Z",
-                  "grid_end": "2026-04-13T00:00:00Z",
-                  "blocks": [
-                    {
-                      "tile_id": "tile-foreground",
-                      "title": "Foreground card",
-                      "start_at": "2026-04-08T01:00:00Z",
-                      "end_at": "2026-04-08T02:00:00Z",
-                      "semantic_role": "work",
-                      "all_day": false
-                    }
-                  ],
-                  "all_day_spans": [
-                    {
-                      "tile_id": "tile-background",
-                      "title": "All day background",
-                      "start_at": "2026-04-08T00:00:00Z",
-                      "end_at": "2026-04-09T00:00:00Z",
-                      "semantic_role": "work",
-                      "all_day": true
-                    }
-                  ]
-                }
+                [
+                  {
+                    "placement_id": "p-open",
+                    "tile_id": "tile-open",
+                    "content": { "title": "Open item" },
+                    "role": 0,
+                    "span": { "start": "2026-04-08T01:00:00Z", "end": "2026-04-08T02:00:00Z" },
+                    "resolution": { "state": 0 }
+                  },
+                  {
+                    "placement_id": "p-blocked",
+                    "tile_id": "tile-blocked",
+                    "content": { "title": "Blocked item" },
+                    "role": 0,
+                    "span": { "start": "2026-04-08T03:00:00Z", "end": "2026-04-08T04:00:00Z" },
+                    "resolution": { "state": 2 }
+                  },
+                  {
+                    "placement_id": "p-closed",
+                    "tile_id": "tile-closed",
+                    "content": { "title": "Closed item" },
+                    "role": 0,
+                    "span": { "start": "2026-04-08T05:00:00Z", "end": "2026-04-08T06:00:00Z" },
+                    "resolution": { "state": 1 }
+                  },
+                  {
+                    "placement_id": "p-label",
+                    "tile_id": "tile-label",
+                    "content": { "title": "Label item" },
+                    "role": 1,
+                    "span": { "start": "2026-04-08T07:00:00Z", "end": "2026-04-08T08:00:00Z" },
+                    "resolution": { "state": 0 }
+                  }
+                ]
                 """),
             }))
         {
@@ -217,16 +214,50 @@ public sealed class CoreApiClientTests
         });
 
         var viewport = new TimelineViewportSettings(
-            ScaleUnit: TimelineScaleUnit.Week,
-            RangeMode: TimelineRangeMode.Week1,
+            ScaleUnit: TimelineScaleUnit.Day,
+            RangeMode: TimelineRangeMode.Day24,
             AnchorLocal: new DateTimeOffset(2026, 4, 8, 9, 0, 0, TimeSpan.FromHours(9)));
 
         var timeline = await client.GetTimelineForViewportAsync(viewport);
 
         Assert.NotNull(timeline);
+        Assert.Equal(4, timeline!.Items.Count);
+        Assert.Equal("scheduled", timeline.Items[0].Kind);
+        Assert.Equal("blocked", timeline.Items[1].Kind);
+        Assert.Equal("closed", timeline.Items[2].Kind);
+        Assert.Equal("label", timeline.Items[3].Kind);
+        Assert.Equal("label", timeline.Items[3].SemanticRole);
+    }
+
+    [Fact]
+    public async Task GetTodayTimelineAsync_MapsFlatArrayResponse()
+    {
+        var client = new CoreApiClient(new HttpClient(new StubHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                [
+                  {
+                    "placement_id": "p-1",
+                    "tile_id": "tile-1",
+                    "content": { "title": "Today item" },
+                    "role": 0,
+                    "span": { "start": "2026-04-08T01:00:00Z", "end": "2026-04-08T01:30:00Z" },
+                    "resolution": { "state": 0 }
+                  }
+                ]
+                """),
+            }))
+        {
+            BaseAddress = new Uri("http://localhost:3140"),
+        });
+
+        var timeline = await client.GetTodayTimelineAsync();
+
+        Assert.NotNull(timeline);
         Assert.Single(timeline!.Items);
-        Assert.Equal("tile-foreground", timeline.Items[0].TileId);
-        Assert.DoesNotContain(timeline.Items, item => item.TileId == "tile-background");
+        Assert.Equal("Today item", timeline.Items[0].Title);
+        Assert.Equal(30, timeline.Items[0].DurationMin);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
