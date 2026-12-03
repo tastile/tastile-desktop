@@ -114,7 +114,8 @@ public sealed partial class TilesWindow : Window, INotifyPropertyChanged
             var filtered = items.Where(item => MatchesSearch(item, search)).ToList();
 
             var ready = filtered.Where(i => i.Lifecycle == 0)
-                .OrderBy(i => i.ProjectedNextStartAt ?? string.MaxValue, StringComparer.Ordinal)
+                .OrderBy(i => i.ProjectedNextStartAt is null)
+                .ThenBy(i => i.ProjectedNextStartAt, StringComparer.Ordinal)
                 .Select(TileListItemMapper.Map).ToList();
             var started = filtered.Where(i => i.Lifecycle == 1).Select(TileListItemMapper.Map).ToList();
             var done = filtered.Where(i => i.Lifecycle == 2)
