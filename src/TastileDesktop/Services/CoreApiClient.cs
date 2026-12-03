@@ -49,7 +49,11 @@ public class CoreApiClient
         _httpClient = new HttpClient
         {
             BaseAddress = new Uri(resolvedBaseUrl),
-            Timeout = TimeSpan.FromSeconds(10),
+            // Command sends (e.g. POST /v1/source-tiles) wait on server-side
+            // synchronous materialization which can exceed 30s; the client
+            // ceiling must sit above that. Read calls keep their own tighter
+            // budget via ReadTimeout in SendWithAuthAsync (desktop#98).
+            Timeout = TimeSpan.FromSeconds(90),
         };
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TastileDesktop/0.3");
         // Separate client for SSE with infinite timeout (request/response endpoints use the 10s timeout).
@@ -66,7 +70,7 @@ public class CoreApiClient
         _httpClient = httpClient;
         if (_httpClient.Timeout == TimeSpan.FromSeconds(100))
         {
-            _httpClient.Timeout = TimeSpan.FromSeconds(10);
+            _httpClient.Timeout = TimeSpan.FromSeconds(90);
         }
         _eventClient = httpClient;
     }
@@ -82,6 +86,13 @@ public class CoreApiClient
     }
 
     /// <summary>
+    /// Per-request ceiling for read (GET) calls. The shared
+    /// <see cref="HttpClient.Timeout"/> must stay above worst-case command
+    /// latency, so reads get their own tighter budget here (desktop#98).
+    /// </summary>
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Sends a request with an attached Bearer token (if a provider is configured).
     /// On 401, asks the configured refresh hook to validate the BetterAuth
     /// session against <c>GET /api/auth/session</c> and retries the request
@@ -94,13 +105,21 @@ public class CoreApiClient
         HttpRequestMessage request,
         CancellationToken cancellationToken = default)
     {
+        // Reads keep the historical 10s budget; mutations/commands may run
+        // far longer server-side and are bounded only by HttpClient.Timeout.
+        using var readTimeoutCts = request.Method == HttpMethod.Get
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : null;
+        readTimeoutCts?.CancelAfter(ReadTimeout);
+        var effectiveToken = readTimeoutCts?.Token ?? cancellationToken;
+
         var initialToken = _getAccessToken is not null ? await _getAccessToken() : null;
         if (!string.IsNullOrEmpty(initialToken))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", initialToken);
         }
 
-        var response = await client.SendAsync(request, cancellationToken);
+        var response = await client.SendAsync(request, effectiveToken);
         if (response.StatusCode != HttpStatusCode.Unauthorized || _refreshTokens is null)
         {
             return response;
@@ -123,7 +142,7 @@ public class CoreApiClient
                 var retry = new HttpRequestMessage(request.Method, request.RequestUri);
                 if (request.Content is not null) retry.Content = request.Content;
                 retry.Headers.Authorization = new AuthenticationHeaderValue("Bearer", currentToken);
-                return await client.SendAsync(retry, cancellationToken);
+                return await client.SendAsync(retry, effectiveToken);
             }
 
             var refreshed = await _refreshTokens();
@@ -138,7 +157,7 @@ public class CoreApiClient
             var retryWithRefresh = new HttpRequestMessage(request.Method, request.RequestUri);
             if (request.Content is not null) retryWithRefresh.Content = request.Content;
             retryWithRefresh.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshed.SessionToken);
-            return await client.SendAsync(retryWithRefresh, cancellationToken);
+            return await client.SendAsync(retryWithRefresh, effectiveToken);
         }
         finally
         {
