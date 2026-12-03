@@ -2524,7 +2524,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var result = await _commands.FlushAsync();
-            if (result.Confirmed > 0 || result.Conflicts > 0 || result.Failed > 0)
+            if (result.Confirmed > 0 || result.Conflicts > 0 || result.Failed > 0 || result.StopReason is not null)
             {
                 App.DebugLog(
                     $"[Outbox] flush confirmed={result.Confirmed} conflicts={result.Conflicts} failed={result.Failed} remaining={result.Remaining} stop={result.StopReason}");

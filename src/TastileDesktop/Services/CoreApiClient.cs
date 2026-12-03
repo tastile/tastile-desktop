@@ -22,6 +22,16 @@ public class CoreApiClient
     private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "tastile-desktop-debug.log");
     private static readonly SemaphoreSlim _refreshLock = new(1, 1);
 
+    /// <summary>
+    /// Upper bound for one command send including the response body read.
+    /// `HttpClient.Timeout` only covers until response headers arrive, so a
+    /// stalled body would otherwise hang the outbox flush gate forever
+    /// (desktop#105). Command endpoints legitimately take >10s under load
+    /// (core#671), so this is deliberately more generous than the read
+    /// timeout while still bounded.
+    /// </summary>
+    private static readonly TimeSpan CommandSendTimeout = TimeSpan.FromSeconds(60);
+
     public static string DebugLogPath => LogPath;
 
     private static void Log(string message)
@@ -467,9 +477,22 @@ public class CoreApiClient
         {
             Content = new StringContent(envelopeJson, System.Text.Encoding.UTF8, "application/json"),
         };
-        using var response = await SendWithAuthAsync(_httpClient, request, cancellationToken);
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-        return new CommandTransportResult((int)response.StatusCode, body, response.IsSuccessStatusCode);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(CommandSendTimeout);
+        try
+        {
+            using var response = await SendWithAuthAsync(_httpClient, request, timeoutCts.Token);
+            var body = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+            return new CommandTransportResult((int)response.StatusCode, body, response.IsSuccessStatusCode);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Send timeout, not caller cancellation: report as a retryable
+            // transport failure so the outbox records the attempt and
+            // halts the pass instead of faulting the whole flush.
+            return new CommandTransportResult(0, "command send timed out", false);
+        }
     }
 
     /// <summary>
