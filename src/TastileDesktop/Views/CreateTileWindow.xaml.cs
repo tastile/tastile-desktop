@@ -72,7 +72,11 @@ public sealed partial class CreateTileWindow : Window
             SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
             Log("CreateTileWindow after InitializeComponent");
             FloatingWindowHelper.Configure(this, TitleBarArea, 720, 880);
-            Header.CreateButton.Click += OnCreateClick;
+            // Submit routing: the header's SubmitButton raises
+            // SubmitRequested via its XAML Click handler; wiring
+            // CreateButton.Click *and* SubmitRequested here invoked
+            // OnCreateClick twice per click and double-submitted every
+            // create/edit (desktop#96).
             Header.CloseRequested += (_, _) => Close();
             Header.SubmitRequested += (_, _) => OnCreateClick(this, new RoutedEventArgs());
             Header.TitleChanged += (_, text) => OnTitleChanged(text);
@@ -440,8 +444,15 @@ public sealed partial class CreateTileWindow : Window
         }
     }
 
+    private bool _isSubmitting;
+
     private async void OnCreateClick(object sender, RoutedEventArgs e)
     {
+        // Re-entrancy guard: the handler is async void and the submit
+        // button stays enabled while the outbox call is in flight, so a
+        // second click (or a held Enter key) would enqueue a duplicate
+        // command (desktop#96).
+        if (_isSubmitting) return;
         // Source edit without a hydrated detail must not fall through to
         // the create path — the form was never populated.
         if (_editSourceTileId is not null && _editSourceDetail is null)
@@ -476,9 +487,10 @@ public sealed partial class CreateTileWindow : Window
             }
         }
 
-        if (!isEdit && !await EnsureTileQuotaAvailableAsync()) return;
+        _isSubmitting = true;
         try
         {
+            if (!isEdit && !await EnsureTileQuotaAvailableAsync()) return;
             // NF04-D04: all mutations go through the persistent command
             // outbox — queued offline, conflicts surfaced in the
             // Execute window's pending-operations list.
@@ -549,6 +561,10 @@ public sealed partial class CreateTileWindow : Window
                 ? string.Format(Strings.Get("CreateTile_CreateFailedWithMessage"), ex.Message)
                 : string.Format(Strings.Get("CreateTile_UpdateFailedWithMessage"), ex.Message);
             ShowError(prefix);
+        }
+        finally
+        {
+            _isSubmitting = false;
         }
     }
 
