@@ -953,6 +953,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _executions = runtime.Executions;
         _pollingService = new EventDrivenPoller(_api, _dispatcher, runtime.Store, runtime.Sync);
         _pollingService.SetTimelineViewport(_timelineViewport);
+        runtime.Sync.DeltaApplied += OnSyncDeltaApplied;
 
         // Notify initial visibility state
         OnPropertyChanged(nameof(IsDayView));
@@ -2470,6 +2471,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public Visibility ResumeExecutionVisibility => CanResumeExecution ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FinishExecutionVisibility => CanFinishExecution ? Visibility.Visible : Visibility.Collapsed;
 
+    /// <summary>
+    /// Execution/placement deltas arriving from another client (or the
+    /// server's auto-start/finish) change which execution is "live";
+    /// without this the Execute window keeps showing a stale target until
+    /// the user issues a local command (desktop#94).
+    /// </summary>
+    private void OnSyncDeltaApplied(object? sender, Services.SyncDeltaAppliedEventArgs e)
+    {
+        if (e.Changes.Any(c => c.Change.EntityKind
+                is SyncEntityKind.Execution or SyncEntityKind.Placement))
+        {
+            RefreshSyncState();
+        }
+    }
+
     /// <summary>Re-reads the projector + outbox and notifies bound properties. UI-thread safe.</summary>
     public void RefreshSyncState()
     {
@@ -2671,6 +2687,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _promptToastDisplayService?.Hide();
         _promptToastDisplayService?.Dispose();
         _pollingService.PendingPromptChanged -= OnPromptToastPromptChanged;
+        Services.OfflineCommandRuntime.Shared.Sync.DeltaApplied -= OnSyncDeltaApplied;
         _pollingService.Dispose();
     }
 
