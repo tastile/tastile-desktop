@@ -23,7 +23,7 @@ public sealed class EventDrivenPoller : IDisposable
     private DispatcherQueueTimer? _idleTimer;
 
     private ExecutionView? _lastExecutionView;
-    private TilesResponse? _lastTiles;
+    private V1TileListResponse? _lastTiles;
     private PendingPromptResponse? _lastPrompt;
     private TimelineTodayResponse? _lastTimeline;
     private bool _lastConnectionState;
@@ -35,7 +35,7 @@ public sealed class EventDrivenPoller : IDisposable
     private bool _hasTimelineChange;
     private bool _hasConnectionChange;
     private ExecutionView? _pendingExecutionView;
-    private TilesResponse? _pendingTiles;
+    private V1TileListResponse? _pendingTiles;
     private PendingPromptResponse? _pendingPrompt;
     private TimelineTodayResponse? _pendingTimeline;
     private bool _pendingConnectionState;
@@ -47,13 +47,13 @@ public sealed class EventDrivenPoller : IDisposable
         AnchorLocal: DateTimeOffset.Now.ToLocalTime());
 
     public event EventHandler<ExecutionView?>? ExecutionViewChanged;
-    public event EventHandler<TilesResponse?>? TilesChanged;
+    public event EventHandler<V1TileListResponse?>? TilesChanged;
     public event EventHandler<PendingPromptResponse?>? PendingPromptChanged;
     public event EventHandler<TimelineTodayResponse?>? TimelineChanged;
     public event EventHandler<bool>? ConnectionStatusChanged;
 
     public ExecutionView? CurrentExecutionView => _lastExecutionView;
-    public TilesResponse? CurrentTiles => _lastTiles;
+    public V1TileListResponse? CurrentTiles => _lastTiles;
     public PendingPromptResponse? CurrentPrompt => _lastPrompt;
     public TimelineTodayResponse? CurrentTimeline => _lastTimeline;
     public bool IsConnected => _lastConnectionState;
@@ -130,7 +130,7 @@ public sealed class EventDrivenPoller : IDisposable
         {
             var connected = true;
             ExecutionView? executionView = null;
-            TilesResponse? tiles = null;
+            V1TileListResponse? tiles = null;
             PendingPromptResponse? prompt = null;
             TimelineTodayResponse? timeline = null;
 
@@ -302,7 +302,7 @@ public sealed class EventDrivenPoller : IDisposable
             {
                 _hasTilesChange = false;
                 _lastTiles = _pendingTiles;
-                System.Diagnostics.Debug.WriteLine($"[UI Update] Tiles: count={_pendingTiles?.Tiles?.Count}");
+                System.Diagnostics.Debug.WriteLine($"[UI Update] Tiles: count={_pendingTiles?.Items?.Count}");
                 TilesChanged?.Invoke(this, _pendingTiles);
             }
 
@@ -349,9 +349,9 @@ public sealed class EventDrivenPoller : IDisposable
             || old.PendingPromptId != current.PendingPromptId;
     }
 
-    private bool HasTilesChanged(TilesResponse? old, TilesResponse? current)
+    private bool HasTilesChanged(V1TileListResponse? old, V1TileListResponse? current)
     {
-        if (current?.Tiles == null)
+        if (current?.Items == null)
         {
             return _lastTilesHash != null;
         }

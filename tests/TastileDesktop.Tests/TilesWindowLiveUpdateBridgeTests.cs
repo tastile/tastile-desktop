@@ -7,7 +7,7 @@ public sealed class TilesWindowLiveUpdateBridgeTests
 {
     private sealed class FakePollerSource
     {
-        public event EventHandler<TilesResponse?>? TilesChanged;
+        public event EventHandler<V1TileListResponse?>? TilesChanged;
 
         public int SubscriberCount => TilesChanged?.GetInvocationList().Length ?? 0;
 
@@ -15,10 +15,10 @@ public sealed class TilesWindowLiveUpdateBridgeTests
         {
             TilesChanged?.Invoke(
                 this,
-                new TilesResponse(
-                    Tiles: [],
-                    NextActionableTileId: null,
-                    NextActionableStartAt: null));
+                new V1TileListResponse(
+                    Items: [],
+                    Count: 0,
+                    NextCursor: null));
         }
     }
 
@@ -35,7 +35,7 @@ public sealed class TilesWindowLiveUpdateBridgeTests
             _source.TilesChanged += OnTilesChanged;
         }
 
-        private void OnTilesChanged(object? sender, TilesResponse? e)
+        private void OnTilesChanged(object? sender, V1TileListResponse? e)
         {
             _ = _refreshAsync();
         }

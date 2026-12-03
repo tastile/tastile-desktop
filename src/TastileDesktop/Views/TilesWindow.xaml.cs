@@ -94,42 +94,44 @@ public sealed partial class TilesWindow : Window, INotifyPropertyChanged
     {
         try
         {
-            var searchParam = string.IsNullOrWhiteSpace(_searchQuery) ? null : _searchQuery;
+            // v1 `GET /v1/tiles` returns every owner tile as `TileListView`
+            // rows with a numeric lifecycle; `view_mode`/`lifecycle`/`search`
+            // filters are v0-only and ignored server-side, so this window
+            // fetches all pages once and classifies/filters client-side
+            // (desktop#103).
+            var items = new List<V1TileListItem>();
+            string? cursor = null;
+            for (var page = 0; page < 10; page++)
+            {
+                var response = await _api.GetTilesAsync(_viewMode, limit: 500, cursor: cursor);
+                if (response?.Items is null) break;
+                items.AddRange(response.Items);
+                cursor = response.NextCursor;
+                if (string.IsNullOrEmpty(cursor)) break;
+            }
 
-            var readyTask = _api.GetTilesAsync(_viewMode, "ready", _readyLimit, searchParam);
-            var startedTask = _api.GetTilesAsync(_viewMode, "started", _startedLimit, searchParam);
-            var doneTask = _api.GetTilesAsync(_viewMode, "done", _doneLimit, searchParam);
+            var search = string.IsNullOrWhiteSpace(_searchQuery) ? null : _searchQuery.Trim();
+            var filtered = items.Where(item => MatchesSearch(item, search)).ToList();
 
-            var readyCountTask = _api.GetTilesAsync(_viewMode, "ready", 10000, searchParam);
-            var startedCountTask = _api.GetTilesAsync(_viewMode, "started", 10000, searchParam);
-            var doneCountTask = _api.GetTilesAsync(_viewMode, "done", 10000, searchParam);
+            var ready = filtered.Where(i => i.Lifecycle == 0)
+                .OrderBy(i => i.ProjectedNextStartAt is null)
+                .ThenBy(i => i.ProjectedNextStartAt, StringComparer.Ordinal)
+                .Select(TileListItemMapper.Map).ToList();
+            var started = filtered.Where(i => i.Lifecycle == 1).Select(TileListItemMapper.Map).ToList();
+            var done = filtered.Where(i => i.Lifecycle == 2)
+                .OrderByDescending(i => i.Temporal?.ActiveEnd ?? i.Temporal?.FixedEnd ?? string.Empty, StringComparer.Ordinal)
+                .Select(TileListItemMapper.Map).ToList();
 
-            await Task.WhenAll(readyTask, startedTask, doneTask, readyCountTask, startedCountTask, doneCountTask);
+            _readyTotal = ready.Count;
+            _startedTotal = started.Count;
+            _doneTotal = done.Count;
 
             ReadyTiles.Clear();
-            if (readyTask.Result?.Tiles != null)
-            {
-                foreach (var tile in readyTask.Result.Tiles)
-                    ReadyTiles.Add(ToTileListItem(tile));
-            }
-
+            foreach (var tile in ready.Take(_readyLimit)) ReadyTiles.Add(tile);
             StartedTiles.Clear();
-            if (startedTask.Result?.Tiles != null)
-            {
-                foreach (var tile in startedTask.Result.Tiles)
-                    StartedTiles.Add(ToTileListItem(tile));
-            }
-
+            foreach (var tile in started.Take(_startedLimit)) StartedTiles.Add(tile);
             DoneTiles.Clear();
-            if (doneTask.Result?.Tiles != null)
-            {
-                foreach (var tile in doneTask.Result.Tiles)
-                    DoneTiles.Add(ToTileListItem(tile));
-            }
-
-            _readyTotal = readyCountTask.Result?.Tiles?.Count ?? 0;
-            _startedTotal = startedCountTask.Result?.Tiles?.Count ?? 0;
-            _doneTotal = doneCountTask.Result?.Tiles?.Count ?? 0;
+            foreach (var tile in done.Take(_doneLimit)) DoneTiles.Add(tile);
 
             ReadyCountDisplay = _readyTotal.ToString();
             StartedCountDisplay = _startedTotal.ToString();
@@ -150,7 +152,12 @@ public sealed partial class TilesWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private static TileListItem ToTileListItem(TileView tv) => TileListItemMapper.Map(tv);
+    private static bool MatchesSearch(V1TileListItem item, string? search)
+    {
+        if (search is null) return true;
+        if (item.Title.Contains(search, StringComparison.OrdinalIgnoreCase)) return true;
+        return item.Labels?.Any(l => l.Contains(search, StringComparison.OrdinalIgnoreCase)) == true;
+    }
 
     private void OnViewByStateClick(object sender, RoutedEventArgs e)
     {

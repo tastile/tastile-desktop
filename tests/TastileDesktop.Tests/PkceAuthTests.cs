@@ -272,7 +272,7 @@ public sealed class PkceAuthTests
         var okHandler = new StubHttpHandler();
         okHandler.Responses["/v1/tiles"] = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
-            Content = new StringContent("{\"tiles\":[]}"),
+            Content = new StringContent("{\"items\":[],\"count\":0,\"next_cursor\":null}"),
         };
         var serviceOk = new BetterAuthAuthService(
             store,

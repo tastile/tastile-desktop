@@ -300,7 +300,7 @@ public sealed partial class CreateTileWindow : Window
         try
         {
             var tiles = await _api.GetTilesAsync();
-            _catalog = CreateTileParityResolver.DeriveCatalog(tiles?.Tiles ?? []);
+            _catalog = CreateTileParityResolver.DeriveCatalog(tiles?.Items ?? Enumerable.Empty<V1TileListItem>());
         }
         catch
         {

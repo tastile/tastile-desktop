@@ -229,7 +229,7 @@ public static class CreateTileParityResolver
         return localeJa ? "作業タスク" : "Task";
     }
 
-    public static CreateTileCatalog DeriveCatalog(List<TileView> tiles)
+    public static CreateTileCatalog DeriveCatalog(IEnumerable<V1TileListItem> tiles)
     {
         var titles = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
         var projects = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);

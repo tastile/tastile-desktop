@@ -56,4 +56,72 @@ public static class TileListItemMapper
             IsSourceTile = tv.Source is not null,
         };
     }
+
+    /// <summary>
+    /// Maps a v1 `TileListView` row (`GET /v1/tiles`). Numeric lifecycle /
+    /// objective_mode / done_rule constants are translated to the lowercase
+    /// strings the Tiles window and status actions already understand
+    /// (desktop#103).
+    /// </summary>
+    public static TileListItem Map(V1TileListItem item)
+    {
+        var recurrence = item.Recurrence;
+        var recurrenceSettings = recurrence is not null
+            ? $"every {recurrence.StepMin}min ({recurrence.WindowStartMin}-{recurrence.WindowEndMin})"
+            : null;
+
+        return new TileListItem
+        {
+            Id = item.Id,
+            Title = item.Title,
+            Lifecycle = item.Lifecycle switch
+            {
+                0 => "ready",
+                1 => "started",
+                2 => "done",
+                3 => "closed",
+                _ => "ready",
+            },
+            WorkedMinutes = item.WorkedMinutes,
+            NextAction = item.NextAction,
+            DoneDefinition = item.DoneDefinition,
+            TargetWorkMin = item.TargetWorkMin,
+            TargetRestMin = item.TargetRestMin,
+            DoneRule = item.DoneRule switch
+            {
+                0 => "manual",
+                1 => "time_reached",
+                2 => "interval_end",
+                _ => null,
+            },
+            ObjectiveMode = item.ObjectiveMode switch
+            {
+                0 => "finish_once",
+                1 => "recurring",
+                2 => "maximize_within_interval",
+                3 => "label_only",
+                _ => null,
+            },
+            ProgressPercent = item.TargetWorkMin.HasValue && item.TargetWorkMin.Value > 0
+                ? Math.Clamp((double)item.WorkedMinutes / item.TargetWorkMin.Value * 100d, 0d, 100d)
+                : 0d,
+            ProjectedNextStartAt = item.ProjectedNextStartAt,
+            NextStartLabel = TileTimeDisplayResolver.ResolveNextStartLabel(item.ProjectedNextStartAt, item.Temporal?.Tz),
+            FixedStart = item.Temporal?.FixedStart,
+            ActiveStart = item.Temporal?.ActiveStart,
+            FixedEnd = item.Temporal?.FixedEnd,
+            ActiveEnd = item.Temporal?.ActiveEnd,
+            ReleaseAt = item.Temporal?.ReleaseAt,
+            DueAt = item.Temporal?.DueAt,
+            Tz = item.Temporal?.Tz,
+            SemanticRole = item.ObjectiveMode == 3 ? "label" : null,
+            Labels = item.Labels,
+            RecurrenceSettings = recurrenceSettings,
+            RecurrenceStepMin = recurrence?.StepMin,
+            RecurrenceWindowStartMin = recurrence?.WindowStartMin,
+            RecurrenceWindowEndMin = recurrence?.WindowEndMin,
+            RecurrenceExpression = recurrence?.Expression,
+            IsSourceTile = item.Source is not null,
+        };
+    }
 }

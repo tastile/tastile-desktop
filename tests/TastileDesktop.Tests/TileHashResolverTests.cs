@@ -5,42 +5,40 @@ namespace TastileDesktop.Tests;
 
 public sealed class TileHashResolverTests
 {
-    private static TileView NewTile(string id, string? projected)
+    private static V1TileListItem NewTile(string id, string? projected)
     {
-        return new TileView(
+        return new V1TileListItem(
             Id: id,
+            PlanId: null,
             Title: "Tile " + id,
-            Lifecycle: "ready",
+            Lifecycle: 0,
             NextAction: null,
             DoneDefinition: null,
             WorkedMinutes: 0,
             BreakMinutes: 0,
-            SemanticRole: "work",
             Labels: null,
-            ObjectiveMode: null,
+            ObjectiveMode: 0,
             TargetWorkMin: null,
             TargetRestMin: null,
             DoneRule: null,
             ResumeNote: null,
             ProjectedNextStartAt: projected,
-            Temporal: new TemporalConditions(null, null, null, null, null, null, null),
-            Interruption: null,
-            Automation: null,
+            Temporal: null,
             Recurrence: null,
-            Objective: null);
+            Source: null);
     }
 
     [Fact]
     public void Build_ChangesWhenProjectedNextStartChanges()
     {
-        var a = new TilesResponse(
-            Tiles: [NewTile("t1", "2026-04-02T05:00:00Z")],
-            NextActionableTileId: null,
-            NextActionableStartAt: null);
-        var b = new TilesResponse(
-            Tiles: [NewTile("t1", "2026-04-02T05:05:00Z")],
-            NextActionableTileId: null,
-            NextActionableStartAt: null);
+        var a = new V1TileListResponse(
+            Items: [NewTile("t1", "2026-04-02T05:00:00Z")],
+            Count: 1,
+            NextCursor: null);
+        var b = new V1TileListResponse(
+            Items: [NewTile("t1", "2026-04-02T05:05:00Z")],
+            Count: 1,
+            NextCursor: null);
 
         var hashA = TileHashResolver.Build(a);
         var hashB = TileHashResolver.Build(b);

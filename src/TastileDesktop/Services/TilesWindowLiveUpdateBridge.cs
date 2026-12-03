@@ -18,7 +18,7 @@ public sealed class TilesWindowLiveUpdateBridge : IDisposable
         _source.TilesChanged += OnTilesChanged;
     }
 
-    private void OnTilesChanged(object? sender, TilesResponse? e)
+    private void OnTilesChanged(object? sender, V1TileListResponse? e)
     {
         _ = _refreshAsync();
     }
