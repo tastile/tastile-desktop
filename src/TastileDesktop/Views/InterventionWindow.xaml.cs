@@ -17,7 +17,7 @@ public sealed partial class InterventionWindow : Window
     private readonly InterventionType _type;
     private readonly string? _tileTitle;
     private readonly string? _phaseStartedAt;
-    private readonly List<TileView> _readyTiles;
+    private readonly List<V1TileListItem> _readyTiles;
     private bool _actionTaken = false;
     private string? _selectedTileId;
 
@@ -37,14 +37,14 @@ public sealed partial class InterventionWindow : Window
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_SHOWWINDOW = 0x0040;
 
-    public InterventionWindow(InterventionType type, string? tileTitle, string? phaseStartedAt, TilesResponse? tilesResponse = null)
+    public InterventionWindow(InterventionType type, string? tileTitle, string? phaseStartedAt, V1TileListResponse? tilesResponse = null)
     {
         this.InitializeComponent();
         FloatingWindowHelper.ApplyWindowTheme(this);
         _type = type;
         _tileTitle = tileTitle;
         _phaseStartedAt = phaseStartedAt;
-        _readyTiles = tilesResponse?.Tiles?.Where(t => t.Lifecycle == "Ready").ToList() ?? new List<TileView>();
+        _readyTiles = tilesResponse?.Items?.Where(t => t.Lifecycle == 0).ToList() ?? new List<V1TileListItem>();
 
         SetupWindow();
         ConfigureContent();
@@ -196,7 +196,7 @@ public sealed partial class InterventionWindow : Window
 
     private void OnReadyTileClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is TileView tile)
+        if (e.ClickedItem is V1TileListItem tile)
         {
             _selectedTileId = tile.Id;
             _actionTaken = true;

@@ -20,7 +20,7 @@ public sealed class CoreApiClientTests
                 capturedAuthorization = request.Headers.Authorization?.ToString();
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{ "tiles": [] }"""),
+                    Content = new StringContent("""{ "items": [], "count": 0, "next_cursor": null }"""),
                 };
             }))
             {
@@ -48,7 +48,7 @@ public sealed class CoreApiClientTests
                     ? new HttpResponseMessage(HttpStatusCode.Unauthorized)
                     : new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent("""{ "tiles": [] }"""),
+                        Content = new StringContent("""{ "items": [], "count": 0, "next_cursor": null }"""),
                     };
             }))
             {

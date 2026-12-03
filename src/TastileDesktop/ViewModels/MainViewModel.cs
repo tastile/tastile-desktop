@@ -1803,7 +1803,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = _pollingService.RefreshAsync(forcePublish: true);
     }
 
-    private void OnTilesChanged(object? sender, TilesResponse? tiles)
+    private void OnTilesChanged(object? sender, V1TileListResponse? tiles)
     {
         // Ensure UI thread execution
         if (!_dispatcher.HasThreadAccess)
@@ -1812,16 +1812,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (tiles?.Tiles == null) return;
+        if (tiles?.Items == null) return;
 
-        _nextActionableTileId = string.IsNullOrWhiteSpace(tiles.NextActionableTileId)
-            ? null
-            : tiles.NextActionableTileId;
-        _nextActionableStartAt = DateTimeOffset.TryParse(tiles.NextActionableStartAt, out var nextStart)
-            ? nextStart
-            : null;
+        // v1 ListResponse has no next-actionable fields; the "next up"
+        // surface derives from _allTiles ordering instead (desktop#103).
+        _nextActionableTileId = null;
+        _nextActionableStartAt = null;
 
-        _allTiles = tiles.Tiles.Select(t =>
+        _allTiles = tiles.Items.Select(t =>
         {
             var item = TileListItemMapper.Map(t);
             item.Lifecycle = NormalizeLifecycle(item.Lifecycle);

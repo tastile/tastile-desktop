@@ -346,19 +346,21 @@ public class CoreApiClient
     }
 
     // Read endpoints (v1)
-    public Task<TilesResponse?> GetTilesAsync()
-        => GetJsonAsync<TilesResponse>("/v1/tiles");
+    public Task<V1TileListResponse?> GetTilesAsync()
+        => GetJsonAsync<V1TileListResponse>("/v1/tiles");
 
-    public Task<TilesResponse?> GetTilesAsync(string viewMode, string? lifecycle = null, int? limit = null, string? search = null)
+    public Task<V1TileListResponse?> GetTilesAsync(string viewMode, string? lifecycle = null, int? limit = null, string? search = null, string? cursor = null)
     {
-        // v1 list_tiles only honors `owner_ids` and `limit`. `view_mode`,
-        // `lifecycle`, and `search` are v0-only filters and are ignored on
-        // the v1 endpoint; callers that still pass them will get the
-        // default owner-scoped page. Caller follow-up tracked in WORK-LOG.
+        // v1 list_tiles only honors `owner_ids`, `limit`, and `cursor`.
+        // `viewMode`, `lifecycle`, and `search` are v0-only filters and are
+        // ignored on the v1 endpoint; callers that still pass them get the
+        // default owner-scoped page and must classify/filter client-side
+        // (desktop#103).
         var queryParams = new List<string>();
         if (limit.HasValue) queryParams.Add($"limit={limit.Value}");
+        if (!string.IsNullOrEmpty(cursor)) queryParams.Add($"cursor={Uri.EscapeDataString(cursor)}");
         var query = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : string.Empty;
-        return GetJsonAsync<TilesResponse>($"/v1/tiles{query}");
+        return GetJsonAsync<V1TileListResponse>($"/v1/tiles{query}");
     }
 
     public Task<ExecutionView?> GetExecutionViewAsync()
@@ -632,8 +634,8 @@ public class CoreApiClient
     public Task<ApiResult<ExecutionView>> GetExecutionViewWithStatusAsync()
         => throw NotSupportedOnV1("GetExecutionViewWithStatusAsync (no execution_id)");
 
-    public Task<ApiResult<TilesResponse>> GetTilesWithStatusAsync()
-        => GetJsonWithStatusAsync<TilesResponse>("/v1/tiles");
+    public Task<ApiResult<V1TileListResponse>> GetTilesWithStatusAsync()
+        => GetJsonWithStatusAsync<V1TileListResponse>("/v1/tiles");
 
     public Task<ApiResult<PendingPromptResponse>> GetPendingPromptWithStatusAsync()
         => GetJsonWithStatusAsync<PendingPromptResponse>("/v1/prompts/pending");

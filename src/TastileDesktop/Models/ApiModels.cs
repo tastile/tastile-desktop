@@ -82,6 +82,45 @@ public record TilesResponse(
     [property: JsonPropertyName("next_actionable_start_at")] string? NextActionableStartAt
 );
 
+/// <summary>
+/// Wire `TileListView` row returned by `GET /v1/tiles` (v1/14 §15 list
+/// projection). Unlike the legacy v0 `TileView`, `lifecycle` and
+/// `objective_mode` are numeric constants and there is no
+/// `semantic_role` / `interruption` / `automation` / `objective` —
+/// desktop#103.
+/// </summary>
+public record V1TileListItem(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("plan_id")] string? PlanId,
+    [property: JsonPropertyName("title")] string Title,
+    /// `TileLifecycleKind`: 0=READY, 1=STARTED, 2=DONE, 3=CLOSED.
+    [property: JsonPropertyName("lifecycle")] int Lifecycle,
+    [property: JsonPropertyName("next_action")] string? NextAction,
+    [property: JsonPropertyName("done_definition")] string? DoneDefinition,
+    [property: JsonPropertyName("worked_minutes")] long WorkedMinutes,
+    [property: JsonPropertyName("break_minutes")] long BreakMinutes,
+    [property: JsonPropertyName("labels")] List<string>? Labels,
+    /// `ObjectiveModeKind` numeric constant (view-model projection only).
+    [property: JsonPropertyName("objective_mode")] int ObjectiveMode,
+    [property: JsonPropertyName("target_work_min")] int? TargetWorkMin,
+    [property: JsonPropertyName("target_rest_min")] int? TargetRestMin,
+    /// `DoneRuleKind` numeric constant.
+    [property: JsonPropertyName("done_rule")] int? DoneRule,
+    [property: JsonPropertyName("resume_note")] string? ResumeNote,
+    [property: JsonPropertyName("projected_next_start_at")] string? ProjectedNextStartAt,
+    [property: JsonPropertyName("temporal")] TemporalConditions? Temporal,
+    [property: JsonPropertyName("recurrence")] RecurrenceInfo? Recurrence,
+    /// `Some` iff the row is a workspace-activated SourceTile.
+    [property: JsonPropertyName("source")] SourceTileSummaryView? Source = null
+);
+
+/// <summary>Wire `ListResponse&lt;TileListView&gt;` (`GET /v1/tiles`).</summary>
+public record V1TileListResponse(
+    [property: JsonPropertyName("items")] List<V1TileListItem> Items,
+    [property: JsonPropertyName("count")] int Count,
+    [property: JsonPropertyName("next_cursor")] string? NextCursor
+);
+
 public record ExecutionView(
     [property: JsonPropertyName("tiles_in_progress")] List<TileView> TilesInProgress,
     [property: JsonPropertyName("main_tile")] TileView? MainTile,

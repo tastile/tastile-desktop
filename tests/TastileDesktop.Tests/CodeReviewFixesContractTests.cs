@@ -71,6 +71,6 @@ public sealed class CodeReviewFixesContractTests
     {
         var source = ReadRepoFile("src", "TastileDesktop", "Services", "TileHashResolver.cs");
 
-        Assert.Contains("if (current?.Tiles == null)", source);
+        Assert.Contains("if (current?.Items == null)", source);
     }
 }

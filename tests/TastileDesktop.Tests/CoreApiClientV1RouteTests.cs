@@ -18,7 +18,7 @@ public sealed class CoreApiClientV1RouteTests
             capturedPath = request.RequestUri?.AbsolutePath;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""{ "tiles": [] }"""),
+                Content = new StringContent("""{ "items": [], "count": 0, "next_cursor": null }"""),
             };
         }))
         {
