@@ -12,7 +12,8 @@ public sealed record LocalExecutionInfo(
     long? Revision,
     string? UpdatedAt,
     int? OpenSegmentKind,
-    string? OpenSegmentStart)
+    string? OpenSegmentStart,
+    string? EffectivePlacementId = null)
 {
     /// <summary>State is ACTIVE or PAUSED — the execution still accepts commands.</summary>
     public bool IsLive => State is ExecutionStateValue.Active or ExecutionStateValue.Paused;
@@ -76,20 +77,62 @@ public sealed class LocalExecutionProjector
             .ToList();
 
     /// <summary>
-    /// The single live execution (ACTIVE preferred over PAUSED, then
-    /// newest `updated_at`). v1/10 §6 allows at most one running
-    /// execution per placement; multiple live executions across
-    /// placements are still possible, so "the" live execution is the
-    /// most recently updated ACTIVE one — the same heuristic the UI
-    /// needs for "what is the user looking at". A paused execution is
-    /// only the target when nothing is actively running.
+    /// The single live execution the UI should target. v1/10 §6 allows at
+    /// most one running execution per placement, but core may leave stale
+    /// ACTIVE rows behind (missing auto-finish), so "most recently updated
+    /// ACTIVE" is not a safe heuristic — hundreds of dead executions can
+    /// outrank the one the user is actually running.
+    ///
+    /// Ranking: executions whose effective placement span contains now
+    /// come first (ACTIVE over PAUSED, then newest `updated_at`); among
+    /// the rest — paused executions whose span already ended and stale
+    /// leftovers — the most recently updated wins, because that is the
+    /// execution the user most recently interacted with. A paused
+    /// execution is only the target when nothing is verifiably current.
     /// </summary>
     public LocalExecutionInfo? GetLiveExecution()
-        => GetExecutions()
-            .Where(e => e.IsLive)
-            .OrderByDescending(e => e.State == ExecutionStateValue.Active ? 1 : 0)
-            .ThenByDescending(e => e.UpdatedAt, StringComparer.Ordinal)
-            .FirstOrDefault();
+    {
+        var placements = GetPlacements()
+            .GroupBy(p => p.PlacementId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var now = DateTimeOffset.UtcNow;
+        var live = GetExecutions().Where(e => e.IsLive).ToList();
+
+        return live
+                .Where(e => SpanContainsNow(e, placements, now))
+                .OrderByDescending(e => e.State == ExecutionStateValue.Active ? 1 : 0)
+                .ThenByDescending(e => e.UpdatedAt, StringComparer.Ordinal)
+                .FirstOrDefault()
+            ?? live
+                .OrderByDescending(e => e.UpdatedAt, StringComparer.Ordinal)
+                .ThenByDescending(e => e.State == ExecutionStateValue.Active ? 1 : 0)
+                .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// True when the execution's effective placement is synced locally,
+    /// still open, and its span contains <paramref name="now"/>. Missing
+    /// or unparseable placement data degrades to false — the execution
+    /// then competes in the recency tier instead of being excluded.
+    /// </summary>
+    private static bool SpanContainsNow(
+        LocalExecutionInfo execution,
+        IReadOnlyDictionary<string, LocalPlacementInfo> placements,
+        DateTimeOffset now)
+    {
+        var placementId = execution.EffectivePlacementId ?? execution.PlacementId;
+        if (placementId is null
+            || !placements.TryGetValue(placementId, out var placement)
+            || placement.Closed)
+        {
+            return false;
+        }
+
+        return DateTimeOffset.TryParse(placement.SpanStart, out var start)
+            && DateTimeOffset.TryParse(placement.SpanEnd, out var end)
+            && start <= now
+            && now <= end;
+    }
 
     /// <summary>Live executions for one tile (any state segment).</summary>
     public IReadOnlyList<LocalExecutionInfo> GetExecutionsForTile(string tileId)
@@ -143,7 +186,8 @@ public sealed class LocalExecutionProjector
             Revision: ReadLong(root, "revision"),
             UpdatedAt: ReadString(root, "updated_at"),
             OpenSegmentKind: ReadInt(root, "open_segment_kind"),
-            OpenSegmentStart: ReadString(root, "open_segment_start"));
+            OpenSegmentStart: ReadString(root, "open_segment_start"),
+            EffectivePlacementId: ReadString(root, "effective_placement_id"));
     }
 
     private static LocalTileInfo? ParseTile(LocalSyncEntity entity)
