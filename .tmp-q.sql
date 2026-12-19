@@ -1,0 +1,1 @@
+SELECT source_tile_id, revision, source_state FROM v1_source_tile WHERE source_tile_id IN ('01a23878-89ff-7173-8bf2-a5b5e5ee3c6f','01a2248d-af87-7722-899a-58ee21a84f44','01a22482-8621-7d93-bcfe-6ec64718be09');
